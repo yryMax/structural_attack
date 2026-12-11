@@ -37,7 +37,7 @@ class AttackKwargsTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.args = SimpleNamespace(
             model_id="test-model", logdir=self.root, attack="parameter_test",
-            attack_kwargs={"enabled": True}, modules_to_load=["my_attacks"], recap=False,
+            attack_kwargs={"enabled": True}, modules_to_load=["my_attacks"],
         )
         registration = patch.dict(ATTACKS, parameter_test=ParameterAttack)
         registration.start()
@@ -100,7 +100,7 @@ class AttackKwargsTests(unittest.TestCase):
         original = path.read_text()
         changes = {
             "attack_kwargs": {"enabled": 1}, "model_id": "another-model",
-            "attack": "dummy", "recap": True, "modules_to_load": [],
+            "attack": "dummy", "modules_to_load": [],
         }
         for key, value in changes.items():
             with self.subTest(key=key):
@@ -194,7 +194,7 @@ class SearchAttackParameterTests(unittest.TestCase):
             with self.subTest(attack=name):
                 args = SimpleNamespace(
                     model_id="test-model", logdir=self.root, attack=name,
-                    attack_kwargs={parameter: str(path)}, modules_to_load=["my_attacks"], recap=False,
+                    attack_kwargs={parameter: str(path)}, modules_to_load=["my_attacks"],
                 )
                 validate_attack_kwargs(name, args.attack_kwargs)
 

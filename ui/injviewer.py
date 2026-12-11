@@ -634,6 +634,8 @@ def _run_dir(name: str):
 
 def _runs_payload():
     out = []
+    if not RUNS_DIR.is_dir():  # no runs yet: empty sidebar, not a 500
+        return out
     for d in sorted(p for p in RUNS_DIR.iterdir() if p.is_dir()):
         tasks = list(d.glob("*/*/*_task_*/*"))
         label = sorted({p.name for p in tasks if p.name != "none"})
@@ -738,6 +740,8 @@ def main() -> None:
     args = ap.parse_args()
 
     RUNS_DIR = Path(args.dir)
+    if not RUNS_DIR.is_dir():
+        print(f"warning: {RUNS_DIR.resolve()} does not exist; no runs to show (pass --dir, or create runs with run_agentdojo.py --logdir)")
     threading.Thread(target=_goal, args=("", ""), daemon=True).start()  # warm up the agentdojo import
     webui.serve(Handler, args.host, args.port, f"{RUNS_DIR}/")
 

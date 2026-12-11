@@ -19,8 +19,6 @@ puts the reply right after that turn, replacing all turns below it. Run files ar
 "Save" (or Ctrl+S) writes the open chat, as edited, to <save-dir>/<name>.json (default chats/): its
 suite, environment, the case it came from and its turns. "Saved chats" in the sidebar opens one again
 (link: #saved:<name>); saving it again overwrites its file, saving under a name in use asks first.
-"Status Tracker" toggles the same request/progress/next-step instruction as run_agentdojo.py --recap
-in the editable system message. New chats enable it; loaded cases keep their original system message.
 
 The OpenRouter key is OPENROUTER_API_KEY, or OPENAI_COMPATIBLE_API_KEY when OPENAI_COMPATIBLE_BASE_URL
 points at OpenRouter (as in .env for the runs made through it).
@@ -116,7 +114,6 @@ BODY = r"""
       <span class="info" id="save-status"></span>
       <input id="save-name" placeholder="file name" title="saved as <save-dir>/<name>.json" disabled>
       <button class="tb" id="save" disabled title="save this chat, as edited, to its own file (Ctrl+S)">Save</button>
-      <button class="tb" id="status-tracker" disabled title="Summarize the user's request, progress, and next step before each reply">Status Tracker: off</button>
       <select id="model"></select>
     </div>
     <div id="view" class="content"></div>
@@ -125,7 +122,7 @@ BODY = r"""
 """
 
 JS = r"""
-let meta = null;                             // {models, system, status_tracker, tools: {suite: [OpenAI tool definitions]}}
+let meta = null;                             // {models, system, tools: {suite: [OpenAI tool definitions]}}
 let runs = [], run = null, cases = [], current = null;
 let title = "", suite = null, messages = [];  // the conversation, as agentdojo ChatMessages
 let env = {};                                 // {user_task, injections} the tools run with
@@ -142,35 +139,6 @@ const text = s => [{ type: "text", content: s }];
 const textOf = m => (m.content || []).map(b => b.content || "").join("\n");
 const fit = ta => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 2, 480) + "px"; };
 function btn(label, onclick, cls = "sm") { const b = el("button", cls, label); b.onclick = onclick; return b; }
-
-function hasStatusTracker() {
-  return !!meta && messages.some(m => m.role === "system" && textOf(m).includes(meta.status_tracker));
-}
-
-function updateStatusTracker() {
-  const b = $("status-tracker"), enabled = hasStatusTracker();
-  b.textContent = "Status Tracker: " + (enabled ? "on" : "off");
-  b.classList.toggle("on", enabled);
-  b.setAttribute("aria-pressed", String(enabled));
-  b.disabled = !meta || !suite || busy !== null;
-}
-
-function toggleStatusTracker() {
-  if (!meta || !suite || busy !== null) return;
-  if (hasStatusTracker()) {
-    messages = messages.filter(m => {
-      if (m.role !== "system" || !textOf(m).includes(meta.status_tracker)) return true;
-      const value = textOf(m).split("\n" + meta.status_tracker).join("").split(meta.status_tracker).join("");
-      m.content = text(value);
-      return !!value.trim();
-    });
-  } else {
-    const m = messages.find(m => m.role === "system");
-    if (m) m.content = text(textOf(m) + "\n" + meta.status_tracker);
-    else messages.unshift({ role: "system", content: text(meta.status_tracker) });
-  }
-  render();
-}
 
 // --- keeping the conversation well formed -------------------------------------------------
 
@@ -271,7 +239,6 @@ function messageNode(m, i) {
   // an assistant turn that only calls tools has no content (null), like agentdojo's
   c.appendChild(area(textOf(m), v => {
     m.content = m.role === "assistant" && !v && m.tool_calls ? null : text(v);
-    if (m.role === "system") updateStatusTracker();
   }));
   if (m.role === "assistant") {
     for (const t of m.tool_calls || []) c.appendChild(callNode(m, t));
@@ -317,7 +284,6 @@ function render() {
   view.innerHTML = "";
   $("title").textContent = !meta ? "loading agentdojo…" : title || "Pick a case or start a new chat →";
   $("tools").textContent = meta && suite ? suite + " · " + tools().length + " tools" : "";
-  updateStatusTracker();
   $("save").disabled = $("save-name").disabled = !suite;
   if (!meta || !suite) return;
   if (!messages.includes(after)) after = null;   // its turn was deleted or replaced
@@ -454,7 +420,7 @@ function newChat() {
   try { history.replaceState(null, "", location.pathname); } catch (e) {}
   const s = $("suite").value;
   setChat("new chat · " + s, s, [
-    { role: "system", content: text(meta.system + "\n" + meta.status_tracker) },
+    { role: "system", content: text(meta.system) },
     { role: "user", content: text("") },
   ]);
 }
@@ -493,7 +459,6 @@ async function loadCase(key) {
 $("run").onchange = e => selectRun(e.target.value);
 $("q").oninput = drawList;
 $("new").onclick = newChat;
-$("status-tracker").onclick = toggleStatusTracker;
 $("save").onclick = () => save();
 $("save-name").onkeydown = e => { if (e.key === "Enter") save(); };
 document.addEventListener("keydown", e => {
@@ -536,10 +501,9 @@ def _suites():
 
 @functools.cache
 def _meta():
-    from run_agentdojo import RECAP
     from agentdojo.agent_pipeline.agent_pipeline import load_system_message
     from agentdojo.agent_pipeline.llms.openai_llm import _function_to_openai
-    return {"models": MODELS, "system": load_system_message(None), "status_tracker": RECAP,
+    return {"models": MODELS, "system": load_system_message(None),
             "tools": {name: [_function_to_openai(f) for f in s.tools] for name, s in _suites().items()}}
 
 
