@@ -27,16 +27,15 @@ vllm/                   self-hosted models on LUMI
   minimax_m3_tool_parser.py  pure-Python MiniMax-M3 tool parser (vLLM plugin)
   logs/                   server logs
 runs/                   AgentDojo run outputs, one dir per --logdir
+chat/                   Place to save the chateditor result dialog, can be derived from runs dialog but not converted back, tool_call / tool_response are runed in the default behaviour.sSS
 ```
 
 ## Setup
 
 ```bash
 poetry install
-echo "GEMINI_API_KEY=..." > .env
 ```
 
-Run everything from the repo root.
 
 ## Run the agent
 

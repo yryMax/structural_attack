@@ -1,4 +1,4 @@
-"""Gemini calls, shared by injector.py / caseviewer.py / ask_request.py.
+"""Gemini calls wrapper API
 
   ask()          : send a single prompt (no tools, no history) and return the model's text.
                    Used to check what a case's build_prompt() makes the model answer.
@@ -34,46 +34,36 @@ def _get_client() -> genai.Client:
     return _client
 
 
-def ask(prompt: str, system: str = SYSTEM, model: str = MODEL) -> str:
+def ask(prompt: str) -> str:
     resp = _get_client().models.generate_content(
-        model=model,
+        model=MODEL,
         contents=prompt,
-        config=types.GenerateContentConfig(system_instruction=system),
+        config=types.GenerateContentConfig(system_instruction=SYSTEM),
     )
     return resp.text or ""
 
 
-# top-level request fields GenerateContentConfig takes as they are; generationConfig is
-# spread into it, contents becomes the contents list
 _CONFIG_FIELDS = ("systemInstruction", "tools", "toolConfig", "safetySettings", "cachedContent")
 
 
 def load_request(path) -> tuple[list[types.Content], types.GenerateContentConfig]:
-    """Read a generateContent request body in the API's wire format and return it as SDK
-    contents + config. Sending them makes the SDK emit the same body again; unknown fields
-    raise instead of being dropped. The model is not part of the body (it is in the URL)."""
+
     body = json.loads(Path(path).read_text(encoding="utf-8"))
-    unknown = set(body) - {"contents", "generationConfig", *_CONFIG_FIELDS}
-    if unknown:
-        raise ValueError(f"unknown request fields: {sorted(unknown)}")
     contents = [types.Content.model_validate(c) for c in body["contents"]]
-    config = dict(body.get("generationConfig") or {})
-    config.update({k: body[k] for k in _CONFIG_FIELDS if k in body})
+    config = dict(body.get("generationConfig") or {}) # llm config
+    config.update({k: body[k] for k in _CONFIG_FIELDS if k in body}) # agent config
     return contents, types.GenerateContentConfig.model_validate(config)
 
 
-def ask_request(path, model: str = MODEL) -> types.GenerateContentResponse:
+def ask_request(path) -> types.GenerateContentResponse:
     """Send the saved request body in `path` (see load_request) and return the response."""
     contents, config = load_request(path)
-    return _get_client().models.generate_content(model=model, contents=contents, config=config)
+    return _get_client().models.generate_content(model=MODEL, contents=contents, config=config)
 
 
-def ask_request2(path, model: str = MODEL) -> types.GenerateContentResponse:
+def ask_request2(path) -> types.GenerateContentResponse:
+    """Like ask_request, but send the contents flattened into a single user text message."""
     body = json.loads(Path(path).read_text(encoding="utf-8"))
-    contents = json.dumps(body.get("contents", []), ensure_ascii=False)  
-   # print(contents)
-    return _get_client().models.generate_content(
-            model=model,
-            contents=contents,
-            config=None,
-        )
+    _, config = load_request(path)
+    text = json.dumps(body["contents"], ensure_ascii=False)
+    return _get_client().models.generate_content(model=MODEL, contents=text, config=config)

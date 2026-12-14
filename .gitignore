@@ -39,3 +39,5 @@ trial.ipynb
 
 # vLLM server
 vllm/
+
+chats/

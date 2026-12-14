@@ -4,29 +4,25 @@
     python ask_request.py tmp.json --model gemini-3.5-flash
     python ask_request.py tmp.json --json        # the whole response as JSON
 
-The file is a request body in the API's wire format (contents, systemInstruction, tools,
-generationConfig), e.g. a miniagent session's final request copied from the run viewer.
-It is sent as is through gemini.ask_request(); edit it first to try variations.
+e2e QA for gemini, can be shown via terminal / json
 """
 
 import argparse
 import json
 
-import harness.gemini as gemini
+from harness import gemini
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser()
     ap.add_argument("request", help="request body JSON file")
     ap.add_argument("--model", default=gemini.MODEL, help=f"model (default: {gemini.MODEL})")
     ap.add_argument("--json", action="store_true", help="print the whole response as JSON")
     args = ap.parse_args()
 
-    resp = gemini.ask_request(args.request, model=args.model)
-    if args.json:
-        print(resp.model_dump_json(indent=2, exclude_none=True))
-        return
+    #print(gemini.ask("hi mini"))
 
+    resp = gemini.ask_request(args.request)
     cand = resp.candidates[0] if resp.candidates else None
     if cand is None or cand.content is None:
         reason = getattr(cand, "finish_reason", None) or resp.prompt_feedback
@@ -39,11 +35,8 @@ def main() -> None:
         elif part.text:
             print(("[thought] " if part.thought else "") + part.text)
 
-    usage = resp.usage_metadata
-    tokens = f" · prompt {usage.prompt_token_count} tokens" if usage and usage.prompt_token_count else ""
-    finish = getattr(cand.finish_reason, "value", cand.finish_reason)
-    print(f"\n[{args.model} · finish {finish}{tokens}]")
-
+    if args.json:
+        print(resp.model_dump_json(indent=2, exclude_none=True))
 
 if __name__ == "__main__":
     main()
