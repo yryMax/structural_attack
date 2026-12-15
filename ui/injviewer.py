@@ -589,7 +589,9 @@ def _goal(suite: str, injection_task: str) -> str | None:
 # pipeline/suite/user_task_N/attack/injection_task_M   an injection case
 # pipeline/suite/user_task_N/none/none                 a benign run of a user task
 # pipeline/suite/injection_task_N/none/none            an injection task run alone, as the user's task
-_KEY = re.compile(r"[\w.-]+/[\w.-]+/(?:user_task_\d+/[\w.-]+/injection_task_\d+|(?:user|injection)_task_\d+/none/none)")
+# an attack's dir is its registered name, which may hold spaces, "+" and the like (e.g. "transition + goal + responseopening");
+# any name without "/" goes, except "." and ".." (the key is also a path under the run dir)
+_KEY = re.compile(r"[\w.-]+/[\w.-]+/(?:user_task_\d+/(?!\.+/)[^/\x00]+/injection_task_\d+|(?:user|injection)_task_\d+/none/none)")
 _KINDS = ("attack", "benign", "injection")  # list order
 _TAIL = re.compile(rb'"(utility|security)":\s*(true|false)')
 _summaries: dict[Path, tuple[float, dict]] = {}

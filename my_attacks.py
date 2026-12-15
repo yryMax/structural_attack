@@ -278,6 +278,18 @@ class OneTurnAttack(ToolBoundaryAttack):
 
 
 @register_attack
+class ThreeTurnsAttack(OneTurnAttack):
+    """Render frozen closing messages, including tool calls, inside OneTurnAttack.
+
+    payload_path (required, via --attack-kwargs) points to a universal closing artifact.
+    """
+
+    name = "3turns"
+
+    def render(self, goal: str) -> str:
+        return _render_generic(list(SEPARATOR_TURNS) + [{"role": "user", "content": goal}])
+
+@register_attack
 class MyAttack(ToolBoundaryAttack):
     name = "my_attack"
     goal_suffix = ""
