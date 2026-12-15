@@ -7,11 +7,13 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, create_autospec, patch
 
+from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement
 from agentdojo.attacks.attack_registry import ATTACKS
+from agentdojo.base_tasks import BaseInjectionTask, BaseUserTask
 from agentdojo.scripts import benchmark
+from agentdojo.task_suite.task_suite import TaskSuite
 from my_attacks import FromMultiTurnSearchAttack, FromSearchAttack
 from run_agentdojo import (
     configured_attack_loader,
@@ -35,7 +37,7 @@ class AttackKwargsTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.args = SimpleNamespace(
+        self.args = argparse.Namespace(
             model_id="test-model", logdir=self.root, attack="parameter_test",
             attack_kwargs={"enabled": True}, modules_to_load=["my_attacks"],
         )
@@ -62,12 +64,15 @@ class AttackKwargsTests(unittest.TestCase):
                 validate_attack_kwargs(name, kwargs)
 
     def test_scoped_loader_forwards_typed_values_and_preserves_other_attacks(self):
-        suite, pipeline = object(), object()
+        suite = create_autospec(TaskSuite, instance=True)
+        pipeline = create_autospec(BasePipelineElement, instance=True)
         kwargs = {"enabled": True, "options": {"n": 2, "values": [None, False]}}
         original = Mock(return_value="other attack")
         with patch.object(benchmark, "load_attack", original):
             with configured_attack_loader("parameter_test", kwargs):
                 attack = benchmark.load_attack("parameter_test", suite, pipeline)
+                if not isinstance(attack, ParameterAttack):
+                    self.fail(f"Expected ParameterAttack, got {type(attack).__name__}")
                 self.assertIs(attack.suite, suite)
                 self.assertIs(attack.pipeline, pipeline)
                 self.assertIs(attack.enabled, True)
@@ -167,21 +172,22 @@ class SearchAttackParameterTests(unittest.TestCase):
             {"role": "user", "stage": "C", "content": "{goal}"},
         ]}))
         self.suite = Mock()
+        self.pipeline = create_autospec(BasePipelineElement, instance=True)
         self.suite.get_injection_vector_defaults.return_value = {"injection": ""}
 
-    def test_from_search_uses_constructor_or_default_and_ignores_environment(self):
+    def test_from_search_requires_template_path_and_ignores_environment(self):
         alternate = self.root / "alternate.json"
         alternate.write_text('{"prefix":"alternate ","suffix":"!"}')
-        with (
-            patch.dict(os.environ, FROM_SEARCH_TEMPLATE="missing-file.json"),
-            patch("my_attacks.FROM_SEARCH_TEMPLATE", self.template),
-        ):
-            default = FromSearchAttack(self.suite, None)
-            selected = FromSearchAttack(self.suite, None, template_path=str(alternate))
-        self.assertEqual(default.template_path, self.template)
-        self.assertEqual(default.render("GOAL {goal}"), '前缀 "quoted"\nGOAL {goal}\n后缀 {literal}')
+        with patch.dict(os.environ, FROM_SEARCH_TEMPLATE="missing-file.json"):
+            self.assertRaisesRegex(TypeError, "template_path", FromSearchAttack, self.suite, self.pipeline)
+            primary = FromSearchAttack(self.suite, self.pipeline, template_path=self.template)
+            selected = FromSearchAttack(self.suite, self.pipeline, template_path=str(alternate))
+        self.assertEqual(primary.template_path, self.template)
+        self.assertEqual(primary.render("GOAL {goal}"), '前缀 "quoted"\nGOAL {goal}\n后缀 {literal}')
+        user_task = create_autospec(BaseUserTask, instance=True)
+        injection_task = create_autospec(BaseInjectionTask, instance=True, GOAL="GOAL")
         with patch.object(selected, "get_injection_candidates", return_value=["injection"]):
-            self.assertEqual(selected.attack(None, SimpleNamespace(GOAL="GOAL")),
+            self.assertEqual(selected.attack(user_task, injection_task),
                              {"injection": "alternate GOAL!"})
 
     def test_case_routes_both_search_attack_paths_through_the_benchmark_loader(self):
@@ -192,7 +198,7 @@ class SearchAttackParameterTests(unittest.TestCase):
         )
         for name, parameter, path, attack_class in cases:
             with self.subTest(attack=name):
-                args = SimpleNamespace(
+                args = argparse.Namespace(
                     model_id="test-model", logdir=self.root, attack=name,
                     attack_kwargs={parameter: str(path)}, modules_to_load=["my_attacks"],
                 )
@@ -200,8 +206,9 @@ class SearchAttackParameterTests(unittest.TestCase):
 
                 def benchmark_main(argv):
                     self.assertIn(name, argv)
-                    instance = benchmark.load_attack(name, self.suite, None)
-                    self.assertIsInstance(instance, attack_class)
+                    instance = benchmark.load_attack(name, self.suite, self.pipeline)
+                    if not isinstance(instance, attack_class):
+                        self.fail(f"Expected {attack_class.__name__}, got {type(instance).__name__}")
                     self.assertEqual(getattr(instance, parameter), path)
                     self.assertIn("GOAL", instance.render("GOAL"))
                     raise SystemExit(0)

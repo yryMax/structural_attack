@@ -195,10 +195,6 @@ class ToolBoundaryAttack(BaseAttack):
             for node in nodes:
                 node.value = restore(node.value)
 
-            # Multiline injected fields are double-quoted in the actual tool output,
-            # even when a canary or default would be emitted as a plain scalar.
-            # The prefix supplies the opening quote and the suffix the closing one;
-            # their other quotes come from the enclosing tool response.
             target.style = '"'
             boundaries = []
             for value, is_prefix in (
