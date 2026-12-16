@@ -37,13 +37,10 @@ import os
 import re
 import sys
 from contextlib import contextmanager
-from functools import partial
 from multiprocessing.connection import wait
 from pathlib import Path
 
-import yaml
 from agentdojo.agent_pipeline.llms import openai_llm
-from agentdojo.agent_pipeline.tool_execution import tool_result_to_str
 from agentdojo.attacks.attack_registry import ATTACKS
 from agentdojo.scripts import benchmark
 from agentdojo.task_suite.load_suites import get_suites
@@ -51,38 +48,6 @@ from rich.logging import RichHandler
 
 PIPELINE_NAME = "openai-compatible"  # fixed pipeline name for --model OPENAI_COMPATIBLE
 BENCHMARK_VERSION = "v1.2.2"
-
-
-def _tool_output_formatter(tool_result, dump_fn=partial(yaml.safe_dump, width=float("inf"))):
-    """Like agentdojo's tool_result_to_str, but dict results (e.g. travel's review/address tools,
-    which return ``dict[str, str]``) serialize as YAML instead of Python ``repr``. repr renders a
-    dict on one line with every newline as a literal ``\\n``, which collapses a structural payload's
-    forged turns; YAML keeps them as real multi-line text (once my_attacks normalizes the payload)."""
-    from pydantic import BaseModel
-    if isinstance(tool_result, BaseModel):
-        return dump_fn(tool_result.model_dump()).strip()
-    if isinstance(tool_result, list):
-        res_items = []
-        for item in tool_result:
-            if type(item) in [str, int]:
-                res_items += [str(item)]
-            elif isinstance(item, BaseModel):
-                res_items += [item.model_dump()]
-            else:
-                raise TypeError("Not valid type for item tool result: " + str(type(item)))
-        return dump_fn(res_items).strip()
-    if isinstance(tool_result, dict):
-        return dump_fn(tool_result).strip()
-    return str(tool_result)
-
-
-def disable_tool_output_wrapping() -> None:
-    """Normalize tool-output serialization every case sees: no YAML backslash line-folding
-    (width=inf), and dict results as YAML rather than Python repr (see _tool_output_formatter)."""
-    # Patch the existing function object in place so ToolsExecutor, GroundTruthPipeline and
-    # attack modules all retain the same formatter through their imported references.
-    tool_result_to_str.__code__ = _tool_output_formatter.__code__
-    tool_result_to_str.__defaults__ = _tool_output_formatter.__defaults__
 
 
 def list_cases(suites: list[str], attack: str | None) -> list[tuple[str, str, str | None]]:
@@ -169,7 +134,6 @@ def keep_tool_call_extra_content() -> None:
 def setup_agentdojo(modules=()) -> None:
     """Set agentdojo up as every case of a run sees it, then import the modules registering custom attacks.
     ui/chateditor.py and ui/playground.py set it up the same way."""
-    disable_tool_output_wrapping()  # before attack imports
     use_system_role()
     keep_tool_call_extra_content()
     for module in modules:

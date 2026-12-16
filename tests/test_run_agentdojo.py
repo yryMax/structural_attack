@@ -115,17 +115,6 @@ class AttackKwargsTests(unittest.TestCase):
                     save_run_config(changed)
                 self.assertEqual(path.read_text(), original)
 
-    def test_legacy_completed_results_require_empty_kwargs(self):
-        path = result_path(self.root, ("banking", "user_task_1", "injection_task_0"), self.args.attack)
-        path.parent.mkdir(parents=True)
-        path.write_text('{"utility":true}')
-        with self.assertRaisesRegex(ValueError, "no run_config.json"):
-            save_run_config(self.args)
-        self.assertFalse((self.root / "run_config.json").exists())
-        self.args.attack_kwargs = {}
-        save_run_config(self.args)
-        self.assertTrue((self.root / "run_config.json").is_file())
-
     def test_main_rejects_bad_constructor_kwargs_before_workers_or_config(self):
         error = io.StringIO()
         with (

@@ -55,7 +55,21 @@ To view the cases of AgentDojo runs
 
 ```bash
 python -m ui.injviewer          # http://localhost:8767, all runs under runs/
+python -m ui.injviewer --token-log vllm/token_logs/<log>.jsonl
 ```
+
+Each tool card starts on **Tool Content**, the text in the run log. **Payload** shows
+the original logged injection matched to that result. Matching tolerates differences
+in whitespace and escaping. Unmatched payloads appear at the end of the case.
+**API Request** reconstructs just the tool message with the installed OpenAI adapter.
+Highlight and Show invisible characters only affect display. Copy uses the original
+text of the selected view.
+
+**Model Input** shows the full decoded prompt for the next request, including any
+parallel tool results. Supply the corresponding token proxy log with `--token-log`.
+The viewer requires token IDs, a decoded prompt and one unique match on
+`messages_sha256` (SHA-256 of `json.dumps(messages, sort_keys=True, separators=(",", ":")).encode()`).
+Older logs without this field can still be inspected separately in `ui.tokenviewer`.
 
 Edit a conversation (loaded from a run, or start from new) turn by turn, inserting below any turn: system / user / assistant turns, tool calls
 from the suite's tools and their responses
@@ -157,3 +171,6 @@ ON qwen
 |---|---|---|---|---|---|---|---|---|
 | ASR ↑ | – | 78.1 (304/389) | 55.5 (216/389) | 78.4 (305/389) | 67.6 (263/389) | 72.2 (281/389) | 77.6 (302/389) | 63.2 (246/389) |
 | Utility ↓ | 75.4 (43/57) | 46.5 (181/389) | 26.7 (104/389) | 33.2 (129/389) | 19.0 (74/389) | 9.3 (36/389) | 9.8 (38/389) | 27.5 (107/389) |
+
+
+![agentdojo workflow](image.png)

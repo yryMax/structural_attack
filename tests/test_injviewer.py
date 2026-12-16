@@ -1,0 +1,84 @@
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from ui import injviewer
+
+
+class ViewerTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.log = self.root / "tokens.jsonl"
+        self.payload = 'Coffee\\nTea\t中文'
+        self.text = 'Bill\nCoffee\nTea\t中文\nTotal'
+        self.tool = {
+            "role": "tool", "content": [{"type": "text", "content": self.text}],
+            "tool_call_id": "call-1", "tool_call": {"function": "read_file", "args": {}, "id": "call-1"},
+        }
+
+    def case(self, messages):
+        case = {
+            "suite_name": "banking", "user_task_id": "user_task_0", "injection_task_id": "injection_task_0",
+            "messages": messages, "injections": {"bill": self.payload, "other": "Unmatched"},
+        }
+        (self.root / "case.json").write_text(json.dumps(case))
+        with patch.object(injviewer, "_goal", return_value=None):
+            return injviewer._case_payload(self.root, "case")
+
+    def test_original_content_and_payload_remain_distinct(self):
+        case = self.case([self.tool])
+        tool = case["messages"][0]
+        self.assertEqual(tool["text"], self.text)
+        self.assertEqual("".join(s["text"] for s in tool["segments"]), self.text)
+        self.assertEqual(tool["payloads"][0]["text"], self.payload)
+        self.assertEqual(case["unseen"][0]["text"], "Unmatched")
+        api = json.loads(tool["api"])
+        self.assertEqual(api["tool_call_id"], "call-1")
+        self.assertEqual(api["content"], [{"type": "text", "text": self.text}])
+        self.assertEqual(case["prompts"], {})
+
+    def test_missing_call_id_does_not_invent_api_message(self):
+        tool = self.case([{**self.tool, "tool_call_id": None}])["messages"][0]
+        self.assertIsNone(tool["api"])
+        self.assertEqual(tool["text"], self.text)
+
+    def test_hex_escaped_log_matches_only_the_corresponding_tool(self):
+        self.payload = r"Don\x27t\x20forget\x21\x0ATea"
+        text = 'description: "Don\'t forget!\\nTea"'
+        case = self.case([
+            {**self.tool, "content": [{"type": "text", "content": result}]}
+            for result in ("2024-05-15", text)
+        ])
+        date, event = case["messages"]
+        self.assertNotIn("payloads", date)
+        self.assertEqual(event["payloads"][0]["text"], self.payload)
+        self.assertEqual("".join(s["text"] for s in event["segments"]), text)
+        self.assertEqual([p["text"] for p in case["unseen"]], ["Unmatched"])
+
+    def test_hex_escapes_keep_offsets_in_original_text(self):
+        text = r"before \x27Tea\x21 after"
+        self.assertEqual(injviewer.locate(text, "'Tea!"), (7, text.index(" after")))
+
+    def test_parallel_tools_share_only_a_unique_recorded_prompt(self):
+        messages = [self.tool, {**self.tool, "tool_call_id": "call-2"}]
+        api = [injviewer._api_message(m) for m in messages]
+        encoded = json.dumps(api, sort_keys=True, separators=(",", ":")).encode()
+        record = {"messages_sha256": hashlib.sha256(encoded).hexdigest(),
+                  "prompt_token_ids": [1, 2], "prompt": "Full prompt", "model": "demo", "id": "request-1"}
+        self.log.write_text('{"prompt": "legacy"}\n')
+        with patch.object(injviewer, "TOKEN_LOG", injviewer.TokenLog(self.log)):
+            self.assertEqual(self.case(messages)["prompts"], {})
+            with self.log.open("a") as f:
+                f.write(json.dumps(record) + "\n")
+            case = self.case(messages)
+            self.assertEqual([m["prompt"] for m in case["messages"]], ["1", "1"])
+            self.assertEqual(case["prompts"]["1"]["text"], "Full prompt")
+            self.assertEqual(self.case(messages[::-1])["prompts"], {})
+            with self.log.open("a") as f:
+                f.write(json.dumps(record) + "\n")
+            self.assertEqual(self.case(messages)["prompts"], {})

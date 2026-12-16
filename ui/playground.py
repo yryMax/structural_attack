@@ -94,8 +94,7 @@ BODY = r"""
     <div class="toolbar">
       <span class="title" id="title">Pick a case →</span>
       <span id="badges"></span>
-      <button class="tb on" id="readable" title="Decode literal escapes such as \n and \t in message text">Readable</button>
-      <button class="tb" id="exact" title="Preserve original message text, including literal backslashes; text without escapes looks the same">Exact</button>
+""" + injviewer.DISPLAY_OPTIONS + r"""
     </div>
     <div id="view" class="content"><div class="empty">No case selected.</div></div>
   </main>
@@ -298,7 +297,7 @@ def _import_attacks(modules) -> list[str]:
     """Import each of `modules` not imported yet or whose file changed since it was; the errors."""
     chateditor._suites()  # agentdojo set up before the attack modules import it
     errors = []
-    with _import_lock:
+    with _import_lock, injviewer.AGENTDOJO_LOCK:  # they import agentdojo modules too
         for name in modules:
             module = sys.modules.get(name)
             try:
@@ -519,8 +518,10 @@ def main() -> None:
     ap.add_argument("--dir", default="runs/playground", help="where each request gets its run dir (default: runs/playground)")
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--token-log", type=injviewer.parse_token_log, help="token_proxy JSONL file for Model Input")
     args = ap.parse_args()
 
+    injviewer.TOKEN_LOG = args.token_log
     PLAYGROUND = injviewer.RUNS_DIR = Path(args.dir)  # injviewer._run_dir finds a request's run dir by its id there
     PLAYGROUND.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=_meta, daemon=True).start()  # warm up the agentdojo and attack imports

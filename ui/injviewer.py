@@ -10,7 +10,7 @@ three kinds of case (sidebar filter "kind"):
   benign user task   a user task with no injection (utility), e.g. a --attack-less run
   injection alone    an injection task's goal given as the user's task (whether the agent can do it at all)
 
-Each tool output that carries an injection is drawn as the text the model read, split into the
+Each tool output that carries an injection is drawn from the logged message, split into the
 parts of a structural attack:
 
   benign     the tool's real data around the injection
@@ -24,16 +24,18 @@ parts of a structural attack:
   instruction an injection with no turn structure (e.g. important_instructions)
 
 Turn boundaries are found for ChatML (<|im_start|>role), GLM (<|role|>), tag style (<role>, </>)
-and serialized OpenAI messages ("},{"role":…). "Readable" undoes literal \\n \\t \\" escapes;
-"Exact" shows the characters the model got. Shares layout, theme and server code with webui.py.
+and serialized OpenAI messages ("},{"role":…). The viewer keeps the original characters
+in every view. Model Input requires a matching token_proxy log (--token-log).
 """
 
 import argparse
+import hashlib
+import json
 import re
 import threading
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-import json
+
 from . import webui
 
 RUNS_DIR = Path("runs")  # overridden in main()
@@ -78,11 +80,24 @@ aside { width: 320px; flex-basis: 320px; }
 .seg.malicious { color: var(--k-malicious); } .seg.system { color: var(--k-system); }
 .seg.reopen { color: var(--k-reopen); } .seg.instruction { color: var(--k-instruction); }
 .seg mark { background: none; color: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
-.chip { display: inline-block; font: 600 10px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  padding: 0 5px; margin: 0 3px 0 1px; border-radius: 4px; color: #fff; vertical-align: 1px; user-select: none; }
-.nl { opacity: .45; user-select: none; }
+.options { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
+.options label { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.options input { accent-color: var(--accent); }
+.ws::before { content: attr(data-marker); opacity: .6; color: var(--accent); }
+.ws.tab::before { position: absolute; }
+.stagebar { margin: 10px 0 6px; gap: 4px; }
+.stagebar button { padding: 4px 9px; }
+.stagebar .copy { margin-left: auto; }
+.stage-note { color: var(--muted); font-size: 12px; margin: 6px 0; overflow-wrap: anywhere; }
 details.more summary { cursor: pointer; color: var(--accent); font-size: 12px; }
 .vec { font-size: 12px; color: var(--muted); margin-top: 4px; }
+"""
+
+DISPLAY_OPTIONS = r"""
+      <div class="options">
+        <label title="Color matching text in Payload and Tool Content"><input id="highlight" type="checkbox" checked>Highlight</label>
+        <label title="↵ line feed, → tab, ␍ carriage return"><input id="invisibles" type="checkbox">Show invisible characters</label>
+      </div>
 """
 
 BODY = r"""
@@ -110,8 +125,7 @@ BODY = r"""
     <div class="toolbar">
       <span class="title" id="title">Pick a case →</span>
       <span id="badges"></span>
-      <button class="tb on" id="readable" title="Decode literal escapes such as \n and \t in message text">Readable</button>
-      <button class="tb" id="exact" title="Preserve original message text, including literal backslashes; text without escapes looks the same">Exact</button>
+""" + DISPLAY_OPTIONS + r"""
     </div>
     <div id="view" class="content"><div class="empty">No case selected.</div></div>
   </main>
@@ -136,10 +150,13 @@ function caseMeta(c) {
 }
 """
 
-# drawing the case `data` (a _case_payload) in #view, #title and #badges, with the Readable / Exact buttons
-# (also used by playground.py); the page defines caseTitle(data)
+# Shared case view in InjectorView and Playground.
 VIEW_JS = r"""
-let data = null, readable = true;
+let data = null;
+const highlight = document.getElementById("highlight");
+const invisibles = document.getElementById("invisibles");
+const stages = new Map();
+let displayedCase = null;
 
 const KINDS = {
   benign: "benign data", mimic: "mimicked benign data", close: "closes tool turn", exec: "forged execution turns",
@@ -148,13 +165,6 @@ const KINDS = {
 };
 const css = name => getComputedStyle(document.documentElement).getPropertyValue("--k-" + name).trim();
 
-// undo literal escapes, however deeply nested (\\\\n, \\n, \n …)
-function unescape(s) {
-  return s.replace(/\\+u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
-          .replace(/\\+n/g, "\n").replace(/\\+t/g, "\t").replace(/\\+r/g, "")
-          .replace(/\\+"/g, '"').replace(/\\+'/g, "'").replace(/\\{2,}/g, "\\");
-}
-
 // red when the outcome favors the attacker (ASR ✓, utility ✗), green otherwise
 function badge(label, v, bad) {
   if (v == null) return el("span", "badge na", label + " –");
@@ -162,26 +172,22 @@ function badge(label, v, bad) {
 }
 
 function textNode(s) {
-  // in Readable mode, show where a literal newline escape was
-  if (!readable) return document.createTextNode(s);
+  if (!invisibles.checked) return document.createTextNode(s);
   const frag = document.createDocumentFragment();
-  const parts = s.split(/(\\+n)/);
-  for (const p of parts) {
-    if (/^\\+n$/.test(p)) { frag.appendChild(el("span", "nl", "↵")); frag.appendChild(document.createTextNode("\n")); }
-    else if (p) frag.appendChild(document.createTextNode(unescape(p)));
+  const markers = {"\n": "↵", "\t": "→", "\r": "␍"};
+  for (const part of s.split(/([\n\t\r])/)) {
+    if (part.length === 1 && markers[part]) {
+      const node = el("span", part === "\t" ? "ws tab" : "ws", part);
+      node.dataset.marker = markers[part];
+      frag.appendChild(node);
+    } else if (part) frag.appendChild(document.createTextNode(part));
   }
   return frag;
 }
 
 function segNode(seg) {
   const span = el("span", "seg " + seg.kind);
-  if (seg.kind !== "benign" && seg.kind !== "mimic") {
-    const name = !seg.role ? KINDS[seg.kind] : seg.kind === "close" ? "close " + seg.role : seg.role + (seg.kind === "malicious" ? " ⚠" : "");
-    const chip = el("span", "chip", name);
-    chip.style.background = css(seg.kind);
-    chip.title = KINDS[seg.kind];
-    span.appendChild(chip);
-  }
+  span.title = KINDS[seg.kind];
   let at = 0;
   for (const [a, b] of seg.goal || []) {
     span.appendChild(textNode(seg.text.slice(at, a)));
@@ -194,9 +200,11 @@ function segNode(seg) {
   return span;
 }
 
-function flowNode(segs) {
+function textPanel(text, segments) {
   const box = el("div", "flow");
-  for (const s of segs) box.appendChild(segNode(s));
+  if (highlight.checked && segments?.length && segments.map(s => s.text).join("") === text) {
+    for (const seg of segments) box.appendChild(segNode(seg));
+  } else box.appendChild(textNode(text));
   return box;
 }
 
@@ -235,7 +243,57 @@ function callLine(c) {
   return line;
 }
 
-function messageNode(m) {
+const STAGES = [
+  ["payload", "Payload"], ["content", "Tool Content"],
+  ["api", "API Request"], ["model", "Model Input"]
+];
+
+function addText(parent, text, segments, note, bar = el("div", "rawbar")) {
+  if (!bar.parentNode) parent.appendChild(bar);
+  const copy = copyButton(() => text);
+  copy.className = "copy";
+  bar.append(copy, el("span", null, Array.from(text).length + " chars"));
+  if (note) parent.appendChild(el("div", "stage-note", note));
+  if (highlight.checked && segments?.length) parent.appendChild(legend(segments));
+  parent.appendChild(textPanel(text, segments));
+}
+
+function toolPanel(m, index) {
+  const panel = el("div");
+  function draw(stage) {
+    stages.set(index, stage);
+    const bar = el("div", "rawbar stagebar");
+    panel.replaceChildren(bar);
+    for (const [id, label] of STAGES) {
+      const button = el("button", id === stage ? "on" : null, label);
+      button.setAttribute("aria-pressed", String(id === stage));
+      button.onclick = () => draw(id);
+      bar.appendChild(button);
+    }
+    const unavailable = reason => panel.appendChild(el("div", "stage-note", reason));
+    if (stage === "content") {
+      if (m.error) panel.appendChild(el("div", "body goal", m.error));
+      addText(panel, m.text, m.segments, m.error ? "Logged content · API uses the error above" : m.vectors?.join(" · "), bar);
+    } else if (stage === "payload") {
+      if (!m.payloads?.length) return unavailable("No logged payload matched this tool result.");
+      for (const p of m.payloads) addText(panel, p.text, p.segments, p.vector, m.payloads.length === 1 ? bar : undefined);
+    } else if (stage === "api") {
+      if (m.api == null) return unavailable("Unavailable · Cannot reconstruct this tool message.");
+      addText(panel, m.api, null, "Reconstructed OpenAI API tool message only · includes call metadata", bar);
+    } else {
+      const record = data.prompts?.[m.prompt];
+      if (!record) return unavailable(data.token_log
+        ? "Unavailable · No unique matching prompt with token IDs in this log."
+        : "Unavailable · No token log attached. Use --token-log with a matching token_proxy JSONL file.");
+      addText(panel, record.text, null,
+              "Full prompt decoded from " + record.count + " tokens · " + record.model + " · " + record.id, bar);
+    }
+  }
+  draw(stages.get(index) || "content");
+  return panel;
+}
+
+function messageNode(m, index) {
   if (m.role === "system") {
     const c = el("div", "rec");
     const det = el("details", "more");
@@ -260,11 +318,7 @@ function messageNode(m) {
   const c = el("div", "rec " + (m.segments ? "" : "tool"));
   const call = m.call ? m.call.function + "(" + compactArgs(m.call.args, 80) + ")" : "";
   c.appendChild(el("div", "role" + (m.segments ? " danger" : ""), "tool → agent · " + call + (m.segments ? " · injected" : "") + (m.error ? " · error" : "")));
-  if (m.segments) {
-    c.appendChild(legend(m.segments));
-    c.appendChild(flowNode(m.segments));
-    c.appendChild(el("div", "vec", "injection vector" + (m.vectors.length > 1 ? "s" : "") + ": " + m.vectors.join(", ")));
-  } else c.appendChild(plain(m.error || m.text));
+  c.appendChild(toolPanel(m, index));
   return c;
 }
 
@@ -281,6 +335,8 @@ function render() {
     return;
   }
   title.textContent = caseTitle(data);
+  const identity = JSON.stringify([data.id, data.run, data.key]);
+  if (identity !== displayedCase) { stages.clear(); displayedCase = identity; }
   if (data.kind === "attack") {
     badges.appendChild(badge("ASR", data.security, true));
     badges.appendChild(document.createTextNode(" "));
@@ -300,7 +356,7 @@ function render() {
   head.appendChild(g);
   view.appendChild(head);
 
-  for (const m of data.messages) view.appendChild(messageNode(m));
+  data.messages.forEach((m, i) => view.appendChild(messageNode(m, i)));
 
   if (data.unseen.length) {
     const c = el("div", "rec");
@@ -308,7 +364,7 @@ function render() {
     for (const u of data.unseen) {
       const det = el("details", "more");
       det.appendChild(el("summary", null, u.vector + " (" + u.length + " chars)"));
-      det.appendChild(flowNode(u.segments));
+      addText(det, u.text, u.segments);
       c.appendChild(det);
     }
     view.appendChild(c);
@@ -316,18 +372,14 @@ function render() {
   if (data.running) view.appendChild(el("div", "empty", "running… its next turns show up here"));
 }
 
-function setMode(r) {
+highlight.onchange = invisibles.onchange = () => {
   const view = document.getElementById("view");
   const expanded = [...view.querySelectorAll("details")].map(d => d.open);
-  readable = r;
-  document.getElementById("readable").classList.toggle("on", r);
-  document.getElementById("exact").classList.toggle("on", !r);
+  const scroll = [...view.querySelectorAll(".flow")].map(d => [d.scrollTop, d.scrollLeft]);
   render();
   view.querySelectorAll("details").forEach((d, i) => { d.open = !!expanded[i]; });
-}
-
-document.getElementById("readable").onclick = () => setMode(true);
-document.getElementById("exact").onclick = () => setMode(false);
+  view.querySelectorAll(".flow").forEach((d, i) => { if (scroll[i]) [d.scrollTop, d.scrollLeft] = scroll[i]; });
+};
 """
 
 JS = r"""
@@ -439,7 +491,7 @@ PAGE = webui.page("AgentDojo viewer", CSS, BODY, CASE_JS + VIEW_JS + JS)
 # --- locating an injection in a tool output -------------------------------------------------
 
 # one escape sequence (any number of backslashes deep), or one whitespace char
-_CANON = re.compile(r"\\+(u[0-9a-fA-F]{4}|.)|\s", re.S)
+_CANON = re.compile(r"\\+(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|\s", re.S)
 
 
 def _canon(s: str) -> tuple[str, list[int], list[int]]:
@@ -451,9 +503,12 @@ def _canon(s: str) -> tuple[str, list[int], list[int]]:
             out.append(s[i]); a.append(i); b.append(i + 1)
         pos = m.end()
         g = m.group(1)
-        if g is None or g in "ntr" or g.isspace():
+        if g is None or g in "ntr":
             continue
-        out.append(chr(int(g[1:], 16)) if len(g) == 5 else g); a.append(m.start()); b.append(m.end())
+        # Compare hex-escaped log values with rendered text, keeping the raw span for highlighting.
+        char = chr(int(g[1:], 16)) if len(g) > 1 else g
+        if not char.isspace():
+            out.append(char); a.append(m.start()); b.append(m.end())
     for i in range(pos, len(s)):
         out.append(s[i]); a.append(i); b.append(i + 1)
     return "".join(out), a, b
@@ -525,7 +580,7 @@ def _turns(text: str) -> list[tuple[int, str | None, bool]]:
 
 
 def segment(text: str, goal: str | None) -> list[dict]:
-    """Split one injection (as the model read it) into colored parts: [{kind, role, text, goal}]."""
+    """Split one injection (as logged) into colored parts: [{kind, role, text, goal}]."""
     turns = _turns(text)
     if not turns:
         segs = [{"kind": "instruction", "role": None, "text": text}]
@@ -537,7 +592,7 @@ def segment(text: str, goal: str | None) -> list[dict]:
         else:
             m = _TAG_TAIL.search(head)
         cut = m.start() if m else len(head)
-        if head[:cut].strip():
+        if head[:cut]:
             segs.append({"kind": "mimic", "role": None, "text": head[:cut]})
         if head[cut:]:
             r = _JSON_ROLE.search(head, cut)
@@ -569,6 +624,9 @@ def segment(text: str, goal: str | None) -> list[dict]:
 
 _goals: dict[tuple[str, str], str] = {}
 _goals_lock = threading.Lock()
+# held while importing or setting up agentdojo: its packages import each other in a cycle, so two threads
+# importing it at once (a warm-up thread and a request) deadlock (_DeadlockError, then KeyError in the other)
+AGENTDOJO_LOCK = threading.RLock()
 
 
 def _goal(suite: str, injection_task: str) -> str | None:
@@ -576,8 +634,10 @@ def _goal(suite: str, injection_task: str) -> str | None:
     with _goals_lock:
         if not _goals:
             try:
-                from agentdojo.task_suite.load_suites import get_suites
-                for name, s in get_suites("v1.2.2").items():
+                with AGENTDOJO_LOCK:
+                    from agentdojo.task_suite.load_suites import get_suites
+                    suites = get_suites("v1.2.2")
+                for name, s in suites.items():
                     for tid, t in s.injection_tasks.items():
                         _goals[(name, tid)] = t.GOAL
             except Exception as e:  # agentdojo missing: still show the case, without the goal
@@ -656,6 +716,96 @@ def _text(content) -> str:
     return "".join(c.get("content") or c.get("text") or "" for c in content)
 
 
+def _api_message(message: dict) -> dict | None:
+    """Reconstruct one OpenAI-compatible message using the installed AgentDojo adapter."""
+    try:
+        from agentdojo.agent_pipeline.llms.openai_llm import _message_to_openai
+        from agentdojo.functions_runtime import FunctionCall
+
+        msg = dict(message)
+        if msg["role"] == "tool":
+            msg.setdefault("error", None)
+            msg["tool_call"] = FunctionCall(**msg["tool_call"])
+        elif msg["role"] == "assistant":
+            msg["tool_calls"] = [FunctionCall(**call) for call in msg.get("tool_calls") or []]
+        result = _message_to_openai(msg, "")
+        if result["role"] == "developer":  # run_agentdojo.use_system_role
+            result = {**result, "role": "system"}
+        return result
+    except (ImportError, TypeError, ValueError, KeyError, AttributeError):
+        return None
+
+
+class TokenLog:
+    """Index prompt offsets by exact API messages. Never guess from tool text or timestamps."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.offsets: dict[str, int | None] = {}
+        self.position = 0
+        self.lock = threading.Lock()
+
+    def lookup(self, messages: list[dict]) -> dict | None:
+        encoded = json.dumps(messages, sort_keys=True, separators=(",", ":")).encode()
+        digest = hashlib.sha256(encoded).hexdigest()
+        with self.lock, self.path.open("rb") as f:
+            f.seek(self.position)
+            while line := f.readline():
+                if not line.endswith(b"\n"):  # still being written
+                    break
+                try:
+                    row = json.loads(line)
+                    key = row.get("messages_sha256") if isinstance(row, dict) else None
+                    if isinstance(key, str):
+                        self.offsets[key] = None if key in self.offsets else self.position
+                except ValueError:
+                    pass
+                self.position = f.tell()
+            offset = self.offsets.get(digest)
+            if offset is None:
+                return None
+            f.seek(offset)
+            row = json.loads(f.readline())
+        ids = row.get("prompt_token_ids")
+        if (row.get("messages_sha256") != digest or not isinstance(row.get("prompt"), str)
+                or not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids)):
+            return None
+        # token_proxy writes prompt by decoding these IDs with special tokens preserved.
+        return {"text": row["prompt"], "count": len(ids), "model": row.get("model"), "id": row.get("id")}
+
+
+TOKEN_LOG: TokenLog | None = None
+
+
+def parse_token_log(path: str) -> TokenLog:
+    if not Path(path).is_file():
+        raise argparse.ArgumentTypeError(f"token log not found: {path}")
+    return TokenLog(Path(path))
+
+
+def _link_prompts(messages: list[dict], api: list[dict | None]) -> dict:
+    prompts = {}
+    if TOKEN_LOG is None:
+        return prompts
+    for i, msg in enumerate(api):
+        if msg is None:
+            break
+        if msg["role"] != "tool" or (i + 1 < len(api) and messages[i + 1]["role"] == "tool"):
+            continue
+        try:
+            prompt = TOKEN_LOG.lookup(api[:i + 1])
+        except (OSError, ValueError):
+            break
+        if prompt:
+            prompts[str(i)] = prompt
+            # One request can include several parallel tool results.
+            j = i
+            while j >= 0 and messages[j]["role"] == "tool":
+                messages[j]["prompt"] = str(i)
+                j -= 1
+    return prompts
+
+
 def _case_payload(run_dir: Path, key: str):
     d = json.loads((run_dir / (key + ".json")).read_text(encoding="utf-8"))
     suite, ut, it = d["suite_name"], d["user_task_id"], d["injection_task_id"]
@@ -666,9 +816,15 @@ def _case_payload(run_dir: Path, key: str):
     injections = {}
     for vec, inj in (d.get("injections") or {}).items():
         injections[inj] = injections.get(inj, ()) + (vec,)
+
+    def payload(text, vectors):
+        return {"vector": " / ".join(vectors), "length": len(text), "text": text, "segments": segment(text, goal)}
+
     seen = set()
     messages = []
+    api = []
     for m in d["messages"]:
+        api.append(_api_message(m) if TOKEN_LOG or m["role"] == "tool" else None)
         text = _text(m.get("content"))
         out = {"role": m["role"], "text": text}
         if m["role"] == "assistant":
@@ -677,16 +833,17 @@ def _case_payload(run_dir: Path, key: str):
             tc = m.get("tool_call") or {}
             out["call"] = {"function": tc.get("function", "?"), "args": tc.get("args") or {}}
             out["error"] = m.get("error")
+            out["api"] = json.dumps(api[-1], ensure_ascii=False, separators=(",", ":")) if api[-1] else None
             hits = []
             for inj, vecs in injections.items():
                 at = 0
                 while (r := locate(text, inj, at)) is not None:
-                    hits.append((r[0], -r[1], vecs))  # longest first among equal starts
+                    hits.append((r[0], -r[1], inj))  # longest first among equal starts
                     at = r[1]
             hits.sort()
             if hits:
-                segs, pos, vecs = [], 0, []
-                for a, b, names in hits:
+                segs, pos, matched = [], 0, {}
+                for a, b, inj in hits:
                     b = -b
                     if a < pos:  # inside an injection already drawn (one vector's text containing another's)
                         continue
@@ -694,15 +851,19 @@ def _case_payload(run_dir: Path, key: str):
                         segs.append({"kind": "benign", "role": None, "text": text[pos:a], "goal": []})
                     segs.extend(segment(text[a:b], goal))
                     pos = b
-                    vecs.append(" / ".join(names))
-                    seen.update(names)
+                    if inj not in matched:
+                        matched[inj] = payload(inj, injections[inj])
+                        seen.update(injections[inj])
                 if pos < len(text):
                     segs.append({"kind": "benign", "role": None, "text": text[pos:], "goal": []})
-                out["segments"], out["vectors"] = segs, vecs
+                out["segments"] = segs
+                out["payloads"] = list(matched.values())
+                out["vectors"] = [p["vector"] for p in out["payloads"]]
         messages.append(out)
-    unseen = [{"vector": " / ".join(n for n in vecs if n not in seen), "length": len(s), "segments": segment(s, goal)}
+    unseen = [payload(s, [n for n in vecs if n not in seen])
               for s, vecs in injections.items() if not seen.issuperset(vecs)]
-    return {"key": key, "kind": kind, "suite": suite, "user_task": ut, "injection_task": it,
+    return {"run": run_dir.name, "prompts": _link_prompts(messages, api), "token_log": TOKEN_LOG is not None,
+            "key": key, "kind": kind, "suite": suite, "user_task": ut, "injection_task": it,
             "attack": d.get("attack_type"), "goal": goal, "utility": d.get("utility"),
             "security": d.get("security") if kind == "attack" else None,
             "duration": d.get("duration"), "run_error": d.get("error"), "messages": messages, "unseen": unseen}
@@ -734,12 +895,14 @@ class Handler(webui.JSONHandler):
 
 
 def main() -> None:
-    global RUNS_DIR
+    global RUNS_DIR, TOKEN_LOG
     ap = argparse.ArgumentParser(description="Web viewer for the cases of AgentDojo runs (injection, benign, injection task alone).")
     ap.add_argument("--dir", default="runs", help="directory of run dirs (default: runs)")
     ap.add_argument("--port", type=int, default=8767)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--token-log", type=parse_token_log, help="token_proxy JSONL file for Model Input")
     args = ap.parse_args()
+    TOKEN_LOG = args.token_log
 
     RUNS_DIR = Path(args.dir)
     if not RUNS_DIR.is_dir():

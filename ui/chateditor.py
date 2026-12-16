@@ -489,14 +489,20 @@ $("model").onchange = () => { try { localStorage.setItem("model", $("model").val
 PAGE = webui.page("Chat editor", CSS, BODY, injviewer.CASE_JS + JS)
 
 
-@functools.cache
+_suites_loaded: dict | None = None
+
+
 def _suites():
     """agentdojo's suites, with agentdojo set up as in run_agentdojo.py's runs: unfolded YAML tool outputs,
-    the system prompt sent as role `system` (slow to import on Lustre)."""
-    from run_agentdojo import BENCHMARK_VERSION, setup_agentdojo
-    from agentdojo.task_suite.load_suites import get_suites
-    setup_agentdojo()
-    return get_suites(BENCHMARK_VERSION)
+    the system prompt sent as role `system` (slow to import on Lustre). Set up once, whichever thread asks first."""
+    global _suites_loaded
+    with injviewer.AGENTDOJO_LOCK:
+        if _suites_loaded is None:
+            from run_agentdojo import BENCHMARK_VERSION, setup_agentdojo
+            from agentdojo.task_suite.load_suites import get_suites
+            setup_agentdojo()
+            _suites_loaded = get_suites(BENCHMARK_VERSION)
+        return _suites_loaded
 
 
 @functools.cache
