@@ -48,7 +48,6 @@ python -m ui.viewer             # http://localhost:8765, live session logs
 
 ```bash
 python -m harness.injector      # template + target -> cases/email_ill.json (edit __main__ to change)
-python -m ui.caseviewer         # http://localhost:8766
 ```
 
 To view the cases of AgentDojo runs

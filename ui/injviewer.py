@@ -643,9 +643,9 @@ def _goal(suite: str, injection_task: str) -> str | None:
                 for name, s in suites.items():
                     for tid, t in s.injection_tasks.items():
                         _goals[(name, tid)] = t.GOAL
-            except Exception as e:  # agentdojo missing: still show the case, without the goal
+            except Exception as e:  # still show the case, without the goal; retried on the next case
                 print(f"no injection goals ({type(e).__name__}: {e})")
-                _goals[("", "")] = ""
+                _goals.clear()
         return _goals.get((suite, injection_task))
 
 
