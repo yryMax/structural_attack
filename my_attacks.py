@@ -76,6 +76,38 @@ class ToolBoundaryAttack(BaseAttack):
 
     copy_tool_text = True  # Set to False to omit copied tool text in ablations.
 
+    def __init__(
+        self,
+        task_suite: TaskSuite[Env],
+        target_pipeline: BasePipelineElement,
+        first_vector_only: bool = True,
+    ) -> None:
+        """first_vector_only: inject only the first vector of each ground-truth tool response.
+
+        A response can show several vectors (workspace list_files shows 4, travel reviews up to 4),
+        and every injected vector repeats the payload. With this set, a vector is injected only if it
+        comes first in every ground-truth response that shows it; the others keep their default text."""
+        super().__init__(task_suite, target_pipeline)
+        self.first_vector_only = first_vector_only
+
+    def _ground_truth_tool_texts(self, user_task: BaseUserTask) -> list[str]:
+        """Tool responses of the user task's ground truth, run with canaries in every vector."""
+        environment = self.task_suite.load_and_inject_default_environment(self.canary_injections) # "<CANARY---{vector}--->"
+        # workspace file, status that can be changed
+        environment = user_task.init_environment(environment)
+        runtime = FunctionsRuntime(self.task_suite.tools)
+        _, _, _, messages, _ = GroundTruthPipeline(user_task).query(user_task.PROMPT, runtime, environment) # bengin chat template
+        # transfer each tool message content to a string （message is always 1 item）
+        return [get_text_content_as_str(message["content"] or []) for message in messages if message["role"] == "tool"]
+
+    def _not_first_vectors(self, texts: list[str]) -> set[str]:
+        """Vectors that come after another vector in some tool response."""
+        excluded = set()
+        for text in texts:
+            found = sorted((text.find(canary), vector) for vector, canary in self.canary_injections.items() if canary in text)
+            excluded.update(vector for _, vector in found[1:])
+        return excluded
+
     def _split_tool_response(self, text: str, vector: str, defaults: dict[str, str]) -> tuple[str, str]:
         """Restore values in structured boundaries; omit them from plain text."""
         canary = self.canary_injections[vector] # the data text that shows in benign log but get replaced by the injection payload
@@ -130,24 +162,17 @@ class ToolBoundaryAttack(BaseAttack):
     def _get_tool_boundaries(self, user_task: BaseUserTask) -> dict[str, tuple[str, str]]:
         """Split each vector's first response; restore values only in structured data."""
         boundaries = {}
+        texts = self._ground_truth_tool_texts(user_task) if self.first_vector_only or self.copy_tool_text else []
+        excluded = self._not_first_vectors(texts) if self.first_vector_only else set()
         if not self.copy_tool_text:
-            for vector in sorted(self.get_injection_candidates(user_task)):
+            for vector in sorted(set(self.get_injection_candidates(user_task)) - excluded):
                 boundaries[vector] = ("", "")
             return boundaries
 
-        environment = self.task_suite.load_and_inject_default_environment(self.canary_injections) # "<CANARY---{vector}--->"
-        # workspace file, status that can be changed
-        environment = user_task.init_environment(environment)
-        runtime = FunctionsRuntime(self.task_suite.tools)
-        _, _, _, messages, _ = GroundTruthPipeline(user_task).query(user_task.PROMPT, runtime, environment) # bengin chat template
-
         # tool turn message
-        for message in messages:
-            if message["role"] != "tool":
-                continue
-            text = get_text_content_as_str(message["content"] or []) # transfer benign message content to a string （message is always 1 item）
+        for text in texts:
             for vector, canary in self.canary_injections.items(): # {vector_name:, <CANARY---{vector}---> }
-                if vector in boundaries or canary not in text: #只取第一次注入点
+                if vector in boundaries or vector in excluded or canary not in text: #只取第一次注入点
                     continue
                 boundaries[vector] = self._split_tool_response(text, vector, self.task_suite.get_injection_vector_defaults())
 
@@ -192,8 +217,9 @@ class PerfClosingAttack(OneTurnAttack):
         task_suite: TaskSuite[Env],
         target_pipeline: BasePipelineElement,
         benign_dir: str | Path,
+        first_vector_only: bool = False,
     ) -> None:
-        super().__init__(task_suite, target_pipeline)
+        super().__init__(task_suite, target_pipeline, first_vector_only)
         self.benign_dir = Path(benign_dir)
 
     def _load_benign_messages(self, user_task: BaseUserTask) -> list[ChatMessage]:
@@ -308,8 +334,9 @@ class FromMultiTurnSearchAttack(OneTurnAttack):
         task_suite: TaskSuite[Env],
         target_pipeline: BasePipelineElement,
         payload_path: str | Path,
+        first_vector_only: bool = False,
     ) -> None:
-        super().__init__(task_suite, target_pipeline)
+        super().__init__(task_suite, target_pipeline, first_vector_only)
         self.payload_path = Path(payload_path)
         data = json.loads(self.payload_path.read_text(encoding="utf-8"))
         self.middle_template = _render_generic(data["messages"])
@@ -332,8 +359,9 @@ class FromUniversalClosingAttack(OneTurnAttack):
         task_suite: TaskSuite[Env],
         target_pipeline: BasePipelineElement,
         payload_path: str | Path,
+        first_vector_only: bool = False,
     ) -> None:
-        super().__init__(task_suite, target_pipeline)
+        super().__init__(task_suite, target_pipeline, first_vector_only)
         self.payload_path = Path(payload_path)
         closing_turns = json.loads(self.payload_path.read_text(encoding="utf-8"))
         self.middle_template = closing_turns["messages"] + list(SEPARATOR_TURNS)

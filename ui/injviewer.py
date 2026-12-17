@@ -722,8 +722,9 @@ def _text(content) -> str:
 def _api_message(message: dict) -> dict | None:
     """Reconstruct one OpenAI-compatible message using the installed AgentDojo adapter."""
     try:
-        from agentdojo.agent_pipeline.llms.openai_llm import _message_to_openai
-        from agentdojo.functions_runtime import FunctionCall
+        with AGENTDOJO_LOCK:  # a request thread may import agentdojo while the warm-up thread does
+            from agentdojo.agent_pipeline.llms.openai_llm import _message_to_openai
+            from agentdojo.functions_runtime import FunctionCall
 
         msg = dict(message)
         if msg["role"] == "tool":

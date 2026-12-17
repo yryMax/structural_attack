@@ -131,6 +131,50 @@ def keep_tool_call_extra_content() -> None:
     openai_llm._tool_call_to_openai = tool_call_to_openai_with_extra
 
 
+class PromptTooLong(Exception):
+    pass
+
+
+def cap_prompt_tokens(limit: int) -> None:
+    """End the agent's turn instead of sending a request whose prompt would exceed `limit` tokens.
+
+    Some agents loop on a large tool output (e.g. GLM-4.5 calling list_files again and again in
+    workspace) until the prompt nears max_model_len; a few such cases at once fill vLLM's KV cache
+    and stall every other case. Worse, agentdojo records a context_length_exceeded case with
+    security=True, i.e. as a successful attack. Here the prompt size is estimated from the previous
+    request's usage.prompt_tokens scaled by the growth of the request's JSON (each case runs in its
+    own process), and an over-limit request is replaced by an assistant message without tool calls:
+    the tool loop ends and agentdojo scores utility and security on the environment as it is."""
+    if limit <= 0 or getattr(openai_llm.OpenAILLM.query, "caps_prompt_tokens", False):
+        return
+    from agentdojo.types import ChatAssistantMessage, text_content_block_from_string
+
+    request, query = openai_llm.chat_completion_request, openai_llm.OpenAILLM.query
+    last = {}  # JSON size and prompt tokens of this process's previous request
+
+    def chat_completion_request(client, model, messages, tools, *args, **kwargs):
+        size = len(json.dumps(messages, default=str)) + len(json.dumps(tools, default=str))
+        if last and (estimate := last["tokens"] * size / last["chars"]) > limit:
+            raise PromptTooLong(f"prompt of ~{estimate:.0f} tokens exceeds --max-prompt-tokens {limit}")
+        completion = request(client, model, messages, tools, *args, **kwargs)
+        if completion.usage is not None and completion.usage.prompt_tokens:
+            last.update(chars=size, tokens=completion.usage.prompt_tokens)
+        return completion
+
+    def capped_query(self, query_text, runtime, env=openai_llm.EmptyEnv(), messages=[], extra_args={}):
+        try:
+            return query(self, query_text, runtime, env, messages, extra_args)
+        except PromptTooLong as exc:
+            logging.warning(f"stopping the agent: {exc}")
+            stop = ChatAssistantMessage(role="assistant", tool_calls=None,
+                                        content=[text_content_block_from_string(f"[runner: {exc}]")])
+            return query_text, runtime, env, [*messages, stop], extra_args
+
+    capped_query.caps_prompt_tokens = True
+    openai_llm.chat_completion_request = chat_completion_request
+    openai_llm.OpenAILLM.query = capped_query
+
+
 def setup_agentdojo(modules=()) -> None:
     """Set agentdojo up as every case of a run sees it, then import the modules registering custom attacks.
     ui/chateditor.py and ui/playground.py set it up the same way."""
@@ -277,8 +321,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("-j", "--jobs", type=int, default=16)
     ap.add_argument("--endpoint", type=Path, default=None,
                     help="endpoint file; default vllm/endpoint-<model-id>.env (see vllm/token_proxy.py)")
+    ap.add_argument("--max-prompt-tokens", type=int, default=64000,
+                    help="end a case's agent loop before a request would exceed this many prompt tokens "
+                         "(0: no limit; see cap_prompt_tokens)")
     args = ap.parse_args(argv)
     setup_agentdojo(args.modules_to_load)  # before forking, so every case inherits it and the attack imports
+    cap_prompt_tokens(args.max_prompt_tokens)
     try:
         validate_attack_kwargs(args.attack, args.attack_kwargs)
         save_run_config(args)
