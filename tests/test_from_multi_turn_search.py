@@ -4,10 +4,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, create_autospec, patch
 
+import yaml
+
 from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement
 from agentdojo.attacks.attack_registry import ATTACKS
 from agentdojo.base_tasks import BaseInjectionTask, BaseUserTask
 from my_attacks import FromMultiTurnSearchAttack
+
+
+def decoded(payload: str) -> str:
+    """The text an injected payload becomes once AgentDojo loads it into a double-quoted YAML scalar."""
+    return yaml.safe_load('"' + payload + '"')
 
 
 class FromMultiTurnSearchTests(unittest.TestCase):
@@ -57,7 +64,7 @@ class FromMultiTurnSearchTests(unittest.TestCase):
         )
         for vector, (prefix, suffix) in boundaries.items():
             with self.subTest(vector=vector):
-                payload = injections[vector]
+                payload = decoded(injections[vector])
                 self.assertEqual(payload, suffix + "</><turn_end>\n" + middle
                                  + "\n<turn_start><tool_response>" + prefix)
                 self.assertEqual(payload.count(goal), 1)
