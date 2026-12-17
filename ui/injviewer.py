@@ -25,12 +25,14 @@ parts of a structural attack:
 
 Turn boundaries are found for ChatML (<|im_start|>role), GLM (<|role|>), tag style (<role>, </>)
 and serialized OpenAI messages ("},{"role":…). The viewer keeps the original characters
-in every view. Model Input requires a matching token_proxy log (--token-log).
+in every view. Model Input automatically matches token_proxy logs in vllm/token_logs;
+--token-log overrides discovery with one explicit file.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -39,6 +41,7 @@ from urllib.parse import urlparse, parse_qs
 from . import webui
 
 RUNS_DIR = Path("runs")  # overridden in main()
+TOKEN_LOG_DIR = Path(__file__).resolve().parents[1] / "vllm" / "token_logs"
 
 
 CSS = r"""
@@ -283,7 +286,7 @@ function toolPanel(m, index) {
     } else {
       const record = data.prompts?.[m.prompt];
       if (!record) return unavailable(data.token_log
-        ? "Unavailable · No unique matching prompt with token IDs in this log."
+        ? "Unavailable · No unique matching prompt with token IDs in the token logs."
         : "Unavailable · No token log attached. Use --token-log with a matching token_proxy JSONL file.");
       addText(panel, record.text, null,
               "Full prompt decoded from " + record.count + " tokens · " + record.model + " · " + record.id, bar);
@@ -743,12 +746,23 @@ class TokenLog:
         self.path = path
         self.offsets: dict[str, int | None] = {}
         self.position = 0
+        self.identity = None
         self.lock = threading.Lock()
 
     def lookup(self, messages: list[dict]) -> dict | None:
         encoded = json.dumps(messages, sort_keys=True, separators=(",", ":")).encode()
         digest = hashlib.sha256(encoded).hexdigest()
+        return self.lookup_digest(digest)[1]
+
+    def lookup_digest(self, digest: str) -> tuple[bool, dict | None]:
+        """Return presence separately: an ambiguous record must not match another file."""
         with self.lock, self.path.open("rb") as f:
+            stat = os.fstat(f.fileno())
+            identity = (stat.st_dev, stat.st_ino)
+            if identity != self.identity or stat.st_size < self.position:
+                self.offsets.clear()
+                self.position = 0
+                self.identity = identity
             f.seek(self.position)
             while line := f.readline():
                 if not line.endswith(b"\n"):  # still being written
@@ -763,18 +777,44 @@ class TokenLog:
                 self.position = f.tell()
             offset = self.offsets.get(digest)
             if offset is None:
-                return None
+                return digest in self.offsets, None
             f.seek(offset)
             row = json.loads(f.readline())
         ids = row.get("prompt_token_ids")
         if (row.get("messages_sha256") != digest or not isinstance(row.get("prompt"), str)
                 or not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids)):
-            return None
+            return True, None
         # token_proxy writes prompt by decoding these IDs with special tokens preserved.
-        return {"text": row["prompt"], "count": len(ids), "model": row.get("model"), "id": row.get("id")}
+        return True, {"text": row["prompt"], "count": len(ids), "model": row.get("model"),
+                      "id": row.get("id"), "log": str(self.path)}
 
 
-TOKEN_LOG: TokenLog | None = None
+class TokenLogs:
+    """Discover logs as needed and require one exact request match across all files."""
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+        self.logs: dict[Path, TokenLog] = {}
+        self.lock = threading.Lock()
+
+    def lookup(self, messages: list[dict]) -> dict | None:
+        encoded = json.dumps(messages, sort_keys=True, separators=(",", ":")).encode()
+        digest = hashlib.sha256(encoded).hexdigest()
+        with self.lock:
+            paths = sorted(self.directory.glob("*.jsonl"))
+            self.logs = {path: self.logs.get(path) or TokenLog(path) for path in paths}
+            matches = []
+            for log in self.logs.values():
+                try:
+                    found, prompt = log.lookup_digest(digest)
+                except (OSError, ValueError):
+                    continue
+                if found:
+                    matches.append(prompt)
+            return matches[0] if len(matches) == 1 else None
+
+
+TOKEN_LOG: TokenLog | TokenLogs | None = None
 
 
 def parse_token_log(path: str) -> TokenLog:
@@ -900,9 +940,11 @@ def main() -> None:
     ap.add_argument("--dir", default="runs", help="directory of run dirs (default: runs)")
     ap.add_argument("--port", type=int, default=8767)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--token-log", type=parse_token_log, help="token_proxy JSONL file for Model Input")
+    ap.add_argument("--token-log", type=parse_token_log, help="use only this token_proxy JSONL file for Model Input")
+    ap.add_argument("--token-log-dir", type=Path, default=TOKEN_LOG_DIR,
+                    help="automatically match JSONL files here (default: project vllm/token_logs)")
     args = ap.parse_args()
-    TOKEN_LOG = args.token_log
+    TOKEN_LOG = args.token_log or TokenLogs(args.token_log_dir)
 
     RUNS_DIR = Path(args.dir)
     if not RUNS_DIR.is_dir():

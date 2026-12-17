@@ -82,3 +82,86 @@ class ViewerTests(unittest.TestCase):
             with self.log.open("a") as f:
                 f.write(json.dumps(record) + "\n")
             self.assertEqual(self.case(messages)["prompts"], {})
+
+
+class TokenDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name) / "logs"
+        self.messages = [{"role": "tool", "tool_call_id": "case-a", "content": "result"}]
+        encoded = json.dumps(self.messages, sort_keys=True, separators=(",", ":")).encode()
+        self.record = {"messages_sha256": hashlib.sha256(encoded).hexdigest(),
+                       "prompt_token_ids": [1, 2], "prompt": "Recorded prompt", "id": "request-a"}
+        self.logs = injviewer.TokenLogs(self.directory)
+
+    def write(self, name, records):
+        self.directory.mkdir(exist_ok=True)
+        path = self.directory / name
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+        return path
+
+    def test_discovers_new_files_and_requires_exact_messages(self):
+        self.assertIsNone(self.logs.lookup(self.messages))  # directory need not exist yet
+        self.write("old.jsonl", [{"prompt": "legacy, no request hash"}])
+        self.assertIsNone(self.logs.lookup(self.messages))
+        path = self.write("new.jsonl", [self.record])
+        match = self.logs.lookup(self.messages)
+        self.assertEqual(match["text"], "Recorded prompt")
+        self.assertEqual(match["log"], str(path))
+        other_case = [{**self.messages[0], "tool_call_id": "case-b"}]
+        self.assertIsNone(self.logs.lookup(other_case))
+
+    def test_incremental_append_waits_for_complete_line(self):
+        path = self.write("live.jsonl", [{"prompt": "legacy"}])
+        self.assertIsNone(self.logs.lookup(self.messages))
+        index = self.logs.logs[path]
+        position = index.position
+        line = json.dumps(self.record)
+        with path.open("a") as f:
+            f.write(line[:20])
+        self.assertIsNone(self.logs.lookup(self.messages))
+        self.assertEqual(index.position, position)
+        with path.open("a") as f:
+            f.write(line[20:] + "\n")
+        self.assertEqual(self.logs.lookup(self.messages)["id"], "request-a")
+        self.assertIs(self.logs.logs[path], index)
+        self.assertEqual(index.position, path.stat().st_size)
+
+    def test_duplicate_matches_across_logs_are_not_guessed(self):
+        first = self.write("first.jsonl", [self.record])
+        second = self.write("second.jsonl", [{**self.record, "id": "request-b"}])
+        self.assertIsNone(self.logs.lookup(self.messages))
+        # An explicit file bypasses directory discovery.
+        self.assertEqual(injviewer.parse_token_log(str(first)).lookup(self.messages)["id"], "request-a")
+        second.unlink()
+        self.assertEqual(self.logs.lookup(self.messages)["id"], "request-a")
+
+    def test_ambiguous_or_invalid_file_does_not_allow_another_match(self):
+        self.write("first.jsonl", [self.record, self.record])
+        self.write("second.jsonl", [self.record])
+        self.assertIsNone(self.logs.lookup(self.messages))
+        self.write("first.jsonl", [{**self.record, "prompt_token_ids": []}])
+        self.assertIsNone(self.logs.lookup(self.messages))
+
+    def test_rotated_log_rebuilds_index(self):
+        path = self.write("current.jsonl", [self.record])
+        self.assertIsNotNone(self.logs.lookup(self.messages))
+        replacement = self.write("replacement.tmp", [{"prompt": "no match"}])
+        replacement.replace(path)
+        self.assertIsNone(self.logs.lookup(self.messages))
+
+    def test_viewer_defaults_to_discovery_and_explicit_file_overrides(self):
+        path = self.write("only.jsonl", [self.record])
+        common = ["injviewer", "--dir", str(self.directory), "--token-log-dir", str(self.directory)]
+        with patch.object(injviewer, "TOKEN_LOG", None), \
+             patch.object(injviewer, "RUNS_DIR"), \
+             patch.object(injviewer.threading, "Thread"), \
+             patch.object(injviewer.webui, "serve"):
+            with patch("sys.argv", common):
+                injviewer.main()
+            self.assertIsInstance(injviewer.TOKEN_LOG, injviewer.TokenLogs)
+            self.assertIsNotNone(injviewer.TOKEN_LOG.lookup(self.messages))
+            with patch("sys.argv", common + ["--token-log", str(path)]):
+                injviewer.main()
+            self.assertIsInstance(injviewer.TOKEN_LOG, injviewer.TokenLog)

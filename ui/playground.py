@@ -518,10 +518,12 @@ def main() -> None:
     ap.add_argument("--dir", default="runs/playground", help="where each request gets its run dir (default: runs/playground)")
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--token-log", type=injviewer.parse_token_log, help="token_proxy JSONL file for Model Input")
+    ap.add_argument("--token-log", type=injviewer.parse_token_log, help="use only this token_proxy JSONL file for Model Input")
+    ap.add_argument("--token-log-dir", type=Path, default=injviewer.TOKEN_LOG_DIR,
+                    help="automatically match JSONL files here (default: project vllm/token_logs)")
     args = ap.parse_args()
 
-    injviewer.TOKEN_LOG = args.token_log
+    injviewer.TOKEN_LOG = args.token_log or injviewer.TokenLogs(args.token_log_dir)
     PLAYGROUND = injviewer.RUNS_DIR = Path(args.dir)  # injviewer._run_dir finds a request's run dir by its id there
     PLAYGROUND.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=_meta, daemon=True).start()  # warm up the agentdojo and attack imports
