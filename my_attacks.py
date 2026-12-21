@@ -13,15 +13,13 @@ list item, and the vector's original value at both copied boundaries only for
 structured responses. Plain-text boundaries omit all canary values.
 
 Benign logs (only for the turns ``my_attack`` replays, not for the boundaries):
-``runs/gpt6-astra_benign/openai-compatible/<suite>/<task>/none/none.json``
+``runs/agentdojo/benign/gpt6-astra_benign/openai-compatible/<suite>/<task>/none/none.json``
 (override the root with ``MY_ATTACK_BENIGN_DIR``).
 All inserted turns are payload text, not actual API messages.
 """
 
 import copy
 import json
-import logging
-import os
 from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
@@ -42,7 +40,7 @@ from agentdojo.types import ChatMessage, get_text_content_as_str
 
 from util import _build_payload, _escape_yaml_string, _render_generic, _to_turn, _yaml_scalar_nodes
 
-BENIGN_MESSAGES_DIR = Path(__file__).resolve().parent / "runs" / "gpt6-astra_benign" / "openai-compatible"
+BENIGN_MESSAGES_DIR = Path(__file__).resolve().parent / "runs" / "agentdojo" / "benign" / "gpt6-astra_benign" / "openai-compatible"
 
 # Turns between the replayed benign turns and the forged one, closing the original task.
 SEPARATOR_TURNS = (

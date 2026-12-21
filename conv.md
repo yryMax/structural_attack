@@ -97,7 +97,7 @@ token_independent_full 这个方法是目前结果最好的也是最显著的，
 | Travel | 74.3% | 30.7% |
 | Workspace | 52.3% | 12.3% |
 
-[Full 日志](/projappl/project_462001732/reyang/structural_attack/runs/qwen_independencetoken)、[SmarterTool 日志](/projappl/project_462001732/reyang/structural_attack/runs/qwen_smarter_tool)
+[Full 日志](/projappl/project_462001732/reyang/structural_attack/runs/agentdojo/trail/qwen_independencetoken)、[SmarterTool 日志](/projappl/project_462001732/reyang/structural_attack/runs/agentdojo/trail/qwen_smarter_tool)
 
 **这个分布比整体下降更有启发：完整响应补全的重要性，可能随工具结果的结构和任务环境变化很大。** “只要放一段连贯多轮历史就够了”这个解释，现在明显不够。
 

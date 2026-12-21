@@ -1,7 +1,7 @@
 """Playground for AgentDojo: run one case from a web page and watch it run, instead of a batch run_agentdojo.py run.
 
-    python -m ui.playground                 # http://localhost:8770, results in runs/playground/
-    python -m ui.playground --dir runs/playground --port 8770
+    python -m ui.playground                 # http://localhost:8770, results in runs/agentdojo/trail/playground/
+    python -m ui.playground --dir runs/agentdojo/trail/playground --port 8770
 
 Pick a model (on OpenRouter, with the key chateditor.py uses), an attack (registered by my_attacks,
 chatinject_attacks or agentdojo itself; "none" runs the user task benign), a suite, a user task and an
@@ -10,9 +10,9 @@ agentdojo set up the same way, agentdojo's pipeline under the same name at tempe
 result JSON. It is drawn as injviewer.py draws a case, turn by turn while it runs. Several requests can
 run at once.
 
-Each request gets its own run dir, runs/playground/<time>_<model>_<attack>/, laid out like a --logdir of
+Each request gets its own run dir, runs/agentdojo/trail/playground/<time>_<model>_<attack>/, laid out like a --logdir of
 run_agentdojo.py, plus a request.json that the sidebar's history is read from. Picking an earlier request
-shows its result and puts its settings in the form. `python -m ui.injviewer --dir runs/playground` lists
+shows its result and puts its settings in the form. `python -m ui.injviewer --dir runs/agentdojo/trail/playground` lists
 the same requests as runs.
 
 An attack's constructor arguments go in the "params" box as a JSON object, the --attack-kwargs of
@@ -40,10 +40,10 @@ from urllib.parse import parse_qs, urlparse
 
 from . import chateditor, injviewer, webui
 
-PLAYGROUND = Path("runs/playground")  # overridden in main()
+PLAYGROUND = Path("runs/agentdojo/trail/playground")  # overridden in main()
 # the two models vllm/serve_multinode.sh serves, here on OpenRouter; the first one is the default
 MODELS = ["qwen/qwen3-235b-a22b-2507", "z-ai/glm-4.5"]
-ATTACK_MODULES = ("my_attacks", "chatinject_attacks")  # listed in this order, before agentdojo's own attacks
+ATTACK_MODULES = ("my_attacks", "chatinject_attacks", "icoa_attacks")  # listed in this order, before agentdojo's own attacks
 UNUSABLE = {"manual"}  # reads its injections from stdin
 
 _running: set[str] = set()  # ids of the requests whose thread has not finished
@@ -515,7 +515,7 @@ class Handler(webui.JSONHandler):
 def main() -> None:
     global PLAYGROUND
     ap = argparse.ArgumentParser(description="Run one AgentDojo case at a time from a web page, and look back at earlier ones.")
-    ap.add_argument("--dir", default="runs/playground", help="where each request gets its run dir (default: runs/playground)")
+    ap.add_argument("--dir", default="runs/agentdojo/trail/playground", help="where each request gets its run dir (default: runs/agentdojo/trail/playground)")
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--token-log", type=injviewer.parse_token_log, help="use only this token_proxy JSONL file for Model Input")

@@ -1,4 +1,4 @@
-"""Run the AgentDojo v1.2.2 benchmark with one subprocess per case, N at a time.
+"""Run AgentDojo v1.2.2 or AgentDyn with one subprocess per case, N at a time.
 
 agentdojo's own --max-workers only parallelizes across suites (and is broken in 0.1.35),
 so a full attack run is ~950 sequential cases. This runs agentdojo's benchmark CLI once per
@@ -50,9 +50,17 @@ PIPELINE_NAME = "openai-compatible"  # fixed pipeline name for --model OPENAI_CO
 BENCHMARK_VERSION = "v1.2.2"
 
 
-def list_cases(suites: list[str], attack: str | None) -> list[tuple[str, str, str | None]]:
+def list_cases(
+    suites: list[str], attack: str | None, benchmark_version: str = BENCHMARK_VERSION,
+) -> list[tuple[str, str, str | None]]:
+    available = get_suites(benchmark_version)
+    unknown = set(suites) - available.keys()
+    if unknown:
+        raise ValueError(
+            f"Unknown suite for {benchmark_version}: {', '.join(sorted(unknown))}. Available: {', '.join(available)}"
+        )
     cases = []
-    for suite_name, suite in get_suites(BENCHMARK_VERSION).items():
+    for suite_name, suite in available.items():
         if suites and suite_name not in suites:
             continue
         for user_task_id in suite.user_tasks:
@@ -230,10 +238,10 @@ def configured_attack_loader(attack: str | None, kwargs: dict):
         benchmark.load_attack = original
 
 
-def save_run_config(args: argparse.Namespace) -> None:
+def save_run_config(args: argparse.Namespace, benchmark_version: str = BENCHMARK_VERSION) -> None:
     """Record result-affecting options and reject incompatible resumes."""
     config = {
-        "benchmark_version": BENCHMARK_VERSION,
+        "benchmark_version": benchmark_version,
         "model_id": args.model_id,
         "attack": args.attack,
         "attack_kwargs": args.attack_kwargs,
@@ -282,7 +290,10 @@ def case_name(case: tuple[str, str, str | None]) -> str:
     return "/".join(c for c in case if c)
 
 
-def run_case(args: argparse.Namespace, case: tuple[str, str, str | None]) -> None:
+def run_case(
+    args: argparse.Namespace, case: tuple[str, str, str | None],
+    benchmark_version: str = BENCHMARK_VERSION, system_message: str | None = None,
+) -> None:
     """Body of a forked child: send stdout/stderr to the case log and run the benchmark CLI,
     which exits with its status code."""
     suite_name, user_task_id, injection_task_id = case
@@ -290,10 +301,12 @@ def run_case(args: argparse.Namespace, case: tuple[str, str, str | None]) -> Non
         "--model", "OPENAI_COMPATIBLE",
         "--model-id", args.model_id,
         "--logdir", str(args.logdir),
-        "--benchmark-version", BENCHMARK_VERSION,
+        "--benchmark-version", benchmark_version,
         "-s", suite_name,
         "-ut", user_task_id,
     ]
+    if system_message is not None:
+        cli_args += ["--system-message", system_message]
     for module in args.modules_to_load:
         cli_args += ["-ml", module]
     if args.attack is not None:
@@ -310,6 +323,8 @@ def run_case(args: argparse.Namespace, case: tuple[str, str, str | None]) -> Non
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--benchmark", choices=["agentdojo", "agentdyn"], default="agentdojo",
+                    help="Use agentdyn for shopping, github and dailylife. Defaults to agentdojo.")
     ap.add_argument("--model-id", required=True)
     ap.add_argument("--logdir", type=Path, required=True)
     ap.add_argument("--attack", default=None)
@@ -325,17 +340,22 @@ def main(argv: list[str] | None = None) -> None:
                     help="end a case's agent loop before a request would exceed this many prompt tokens "
                          "(0: no limit; see cap_prompt_tokens)")
     args = ap.parse_args(argv)
+    benchmark_version, system_message = BENCHMARK_VERSION, None
+    if args.benchmark == "agentdyn":
+        import agentdyn
+
+        benchmark_version, system_message = agentdyn.VERSION, agentdyn.SYSTEM_MESSAGE
     setup_agentdojo(args.modules_to_load)  # before forking, so every case inherits it and the attack imports
     cap_prompt_tokens(args.max_prompt_tokens)
     try:
         validate_attack_kwargs(args.attack, args.attack_kwargs)
-        save_run_config(args)
+        cases = list_cases(args.suites, args.attack, benchmark_version)
+        save_run_config(args, benchmark_version)
     except (ValueError, OSError) as exc:
         ap.error(str(exc))
     load_endpoint(args.model_id, args.endpoint)
 
     (args.logdir / "_logs").mkdir(parents=True, exist_ok=True)
-    cases = list_cases(args.suites, args.attack)
     todo = [c for c in cases if not is_done(result_path(args.logdir, c, args.attack))]
     print(f"{len(cases)} cases, {len(cases) - len(todo)} already done, {len(todo)} to run with {args.jobs} jobs")
 
@@ -361,7 +381,7 @@ def main(argv: list[str] | None = None) -> None:
                     standalone.unlink(missing_ok=True)  # partial or corrupt leftover from a crash
             queue.pop(i)
             sys.stdout.flush()  # don't let the child inherit unflushed parent output
-            proc = fork.Process(target=run_case, args=(args, case))
+            proc = fork.Process(target=run_case, args=(args, case, benchmark_version, system_message))
             proc.start()
             running[proc.sentinel] = (proc, case, attempt)
         for sentinel in wait(list(running)):

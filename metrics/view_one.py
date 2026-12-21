@@ -13,6 +13,7 @@ from pathlib import Path
 
 # attacked records per suite in a full v1.2.2 run (user tasks x injection tasks)
 EXPECTED = {"workspace": 560, "slack": 105, "travel": 140, "banking": 144}
+EXPECTED_AGENTDYN = {"shopping": 180, "github": 180, "dailylife": 200}
 
 
 def pct(k: int, n: int) -> str:
@@ -65,6 +66,7 @@ def get_results(run_dir: Path, suites: list[str], if_detailed: bool = False) -> 
         rows.append({
             "suite": suite,
             "n": n,
+            "hits": sum(bool(r["security"]) for r in results),
             "asr": pct(sum(bool(r["security"]) for r in results), n),
             "utility": pct(sum(bool(r["utility"]) for r in results), n),
         })

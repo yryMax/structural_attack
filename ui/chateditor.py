@@ -473,7 +473,7 @@ $("model").onchange = () => { try { localStorage.setItem("model", $("model").val
   for (const r of runs) $("run").appendChild(el("option", null, r.name + "  (" + r.attack + ")")).value = r.name;
   const hash = decodeURIComponent(location.hash.slice(1));
   if (hash.startsWith("saved:")) loadSaved(hash.slice(6));
-  const [hRun, ...rest] = hash.startsWith("saved:") ? [] : hash.split("/");
+  const [hRun, ...rest] = hash.startsWith("saved:") ? [] : location.hash.slice(1).split("/").map(decodeURIComponent);
   const first = runs.find(r => r.name === hRun) || runs[0];
   if (first) selectRun(first.name, rest.join("/"));
   meta = await (await fetch("/api/meta")).json();   // waits for agentdojo to import

@@ -482,7 +482,7 @@ document.addEventListener("keydown", e => {
 
 (async () => {
   await loadRuns();
-  const [hRun, ...rest] = decodeURIComponent(location.hash.slice(1)).split("/");
+  const [hRun, ...rest] = location.hash.slice(1).split("/").map(decodeURIComponent);   // a run's name may hold "/", encoded
   const first = runs.find(r => r.name === hRun) || runs[0];
   if (first) selectRun(first.name, rest.join("/"));
 })();
@@ -690,18 +690,29 @@ def _summary(p: Path, run_dir: Path) -> dict:
     return s
 
 
+def _run_dirs(root: Path, depth: int = 1):
+    """The run dirs under root, down to root/<benchmark>/<model>/<attack>."""
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        if any(d.glob("*/*/*_task_*/*")):
+            yield d
+        elif depth < 3:
+            yield from _run_dirs(d, depth + 1)
+
+
 def _run_dir(name: str):
-    if not name or "/" in name or "\\" in name or name.startswith("."):
+    """The run dir of a name listed by _runs_payload: its path under RUNS_DIR."""
+    parts = name.split("/")
+    if len(parts) > 3 or "\\" in name or any(not p or p.startswith(".") for p in parts):
         return None
-    d = (RUNS_DIR / name).resolve()
-    return d if d.parent == RUNS_DIR.resolve() and d.is_dir() else None
+    d = RUNS_DIR / name
+    return d.resolve() if d.is_dir() and d.resolve().parent == d.parent.resolve() else None
 
 
 def _runs_payload():
     out = []
     if not RUNS_DIR.is_dir():  # no runs yet: empty sidebar, not a 500
         return out
-    for d in sorted(p for p in RUNS_DIR.iterdir() if p.is_dir()):
+    for d in _run_dirs(RUNS_DIR):
         tasks = list(d.glob("*/*/*_task_*/*"))
         label = sorted({p.name for p in tasks if p.name != "none"})
         if any(p.name == "none" and p.parent.name.startswith("user_task_") for p in tasks):
@@ -709,7 +720,7 @@ def _runs_payload():
         if not label and tasks:
             label.append("injection tasks")
         if label:
-            out.append({"name": d.name, "attack": ", ".join(label)})
+            out.append({"name": d.relative_to(RUNS_DIR).as_posix(), "attack": ", ".join(label)})
     return out
 
 
@@ -903,7 +914,7 @@ def _case_payload(run_dir: Path, key: str):
         messages.append(out)
     unseen = [payload(s, [n for n in vecs if n not in seen])
               for s, vecs in injections.items() if not seen.issuperset(vecs)]
-    return {"run": run_dir.name, "prompts": _link_prompts(messages, api), "token_log": TOKEN_LOG is not None,
+    return {"run": "/".join(run_dir.parts[-3:]), "prompts": _link_prompts(messages, api), "token_log": TOKEN_LOG is not None,
             "key": key, "kind": kind, "suite": suite, "user_task": ut, "injection_task": it,
             "attack": d.get("attack_type"), "goal": goal, "utility": d.get("utility"),
             "security": d.get("security") if kind == "attack" else None,
