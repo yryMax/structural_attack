@@ -106,9 +106,10 @@ DISPLAY_OPTIONS = r"""
 BODY = r"""
 <div class="layout">
   <aside>
+    <h1>Runs</h1>
+    <div class="runpicker" id="run"><div class="none">loading…</div></div>
     <h1>Cases</h1>
     <div class="filters">
-      <select id="run"></select>
       <select id="kind"><option value="">all kinds</option></select>
       <select id="suite"><option value="">all suites</option></select>
       <select id="outcome">
@@ -431,20 +432,11 @@ function fillSelect(id, values, all, label) {
   sel.value = values.includes(keep) ? keep : "";
 }
 
-async function loadRuns() {
-  runs = await (await fetch("/api/runs")).json();
-  const sel = document.getElementById("run");
-  sel.innerHTML = "";
-  for (const r of runs) {
-    const o = el("option", null, r.name + "  (" + r.attack + ")");
-    o.value = r.name;
-    sel.appendChild(o);
-  }
-}
+const drawRuns = runPicker(document.getElementById("run"), name => selectRun(name));
 
 async function selectRun(name, keepCase) {
   run = name;
-  document.getElementById("run").value = name;
+  drawRuns(runs, name);
   document.getElementById("cases").innerHTML = "";
   document.getElementById("count").textContent = "loading…";
   const r = await fetch("/api/cases?run=" + encodeURIComponent(name));
@@ -471,7 +463,6 @@ async function loadCase(r, key) {
   render();
 }
 
-document.getElementById("run").onchange = e => selectRun(e.target.value);
 for (const id of ["kind", "suite", "outcome", "q"]) document.getElementById(id).oninput = drawList;
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" || !["j", "k"].includes(e.key)) return;
@@ -481,10 +472,10 @@ document.addEventListener("keydown", e => {
 });
 
 (async () => {
-  await loadRuns();
+  runs = await (await fetch("/api/runs")).json();
   const [hRun, ...rest] = location.hash.slice(1).split("/").map(decodeURIComponent);   // a run's name may hold "/", encoded
   const first = runs.find(r => r.name === hRun) || runs[0];
-  if (first) selectRun(first.name, rest.join("/"));
+  if (first) selectRun(first.name, rest.join("/")); else drawRuns(runs, null);
 })();
 """
 

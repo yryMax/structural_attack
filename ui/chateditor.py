@@ -100,8 +100,8 @@ BODY = r"""
     <div class="filters"><div class="count" id="saved-count"></div></div>
     <div id="saved"></div>
     <h1>Load from runs</h1>
+    <div class="runpicker" id="run"><div class="none">loading…</div></div>
     <div class="filters">
-      <select id="run"></select>
       <input id="q" placeholder="filter, e.g. banking ut_2 it_4">
       <div class="count" id="count"></div>
     </div>
@@ -432,9 +432,11 @@ function drawList() {
   renderSidebar($("cases"), list.map(c => ({ key: c.key, name: caseLabel(c), meta: caseMeta(c) })), current, loadCase);
 }
 
+const drawRuns = runPicker($("run"), name => selectRun(name));
+
 async function selectRun(name, keep) {
   run = name;
-  $("run").value = name;
+  drawRuns(runs, name);
   cases = [];
   drawList();
   $("count").textContent = "loading…";
@@ -456,7 +458,6 @@ async function loadCase(key) {
   else { error = d.error; render(); }
 }
 
-$("run").onchange = e => selectRun(e.target.value);
 $("q").oninput = drawList;
 $("new").onclick = newChat;
 $("save").onclick = () => save();
@@ -470,12 +471,11 @@ $("model").onchange = () => { try { localStorage.setItem("model", $("model").val
   render();
   loadSavedList();
   runs = await (await fetch("/api/runs")).json();
-  for (const r of runs) $("run").appendChild(el("option", null, r.name + "  (" + r.attack + ")")).value = r.name;
   const hash = decodeURIComponent(location.hash.slice(1));
   if (hash.startsWith("saved:")) loadSaved(hash.slice(6));
   const [hRun, ...rest] = hash.startsWith("saved:") ? [] : location.hash.slice(1).split("/").map(decodeURIComponent);
   const first = runs.find(r => r.name === hRun) || runs[0];
-  if (first) selectRun(first.name, rest.join("/"));
+  if (first) selectRun(first.name, rest.join("/")); else drawRuns(runs, null);
   meta = await (await fetch("/api/meta")).json();   // waits for agentdojo to import
   for (const s of Object.keys(meta.tools)) $("suite").appendChild(el("option", null, s)).value = s;
   for (const m of meta.models) $("model").appendChild(el("option", null, m)).value = m;

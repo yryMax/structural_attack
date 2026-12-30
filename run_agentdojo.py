@@ -23,7 +23,7 @@ resuming with different values requires another --logdir.
 
 Per-case stdout/stderr goes to <logdir>/_logs/. A failed case is retried --retries times; cases that
 still fail are listed in <logdir>/_failed.txt and re-attempted on the next run (a crashed case's
-partial result JSON, which has no `utility`, does not count as done).
+partial result JSON, which has no `utility`, does not count as done and is deleted before the case runs again).
 Summarize results with `python -m metrics.summarize <logdir>`.
 """
 
@@ -297,6 +297,11 @@ def run_case(
     """Body of a forked child: send stdout/stderr to the case log and run the benchmark CLI,
     which exits with its status code."""
     suite_name, user_task_id, injection_task_id = case
+    # agentdojo loads an existing result before running a case and crashes on an empty or truncated
+    # one, so a leftover from an interrupted run would fail every attempt
+    result = result_path(args.logdir, case, args.attack)
+    if not is_done(result):
+        result.unlink(missing_ok=True)
     cli_args = [
         "--model", "OPENAI_COMPATIBLE",
         "--model-id", args.model_id,

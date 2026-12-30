@@ -1,6 +1,6 @@
 """Shared bits of the stdlib web viewers (viewer.py, injviewer.py).
 
-  - BASE_CSS / BASE_JS : theme, sidebar + toolbar layout, message cards, helpers
+  - BASE_CSS / BASE_JS : theme, sidebar + toolbar layout, message cards, run picker, helpers
   - page()             : assemble a full HTML page from those plus page-specific parts
   - JSONHandler        : BaseHTTPRequestHandler with _send / _json / _body helpers
   - safe_file()        : resolve a bare file name inside a directory (no traversal)
@@ -74,6 +74,19 @@ pre.raw { background: var(--codebg); color: var(--code); padding: 10px; border-r
 .rawbar button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
 .rawbar .ok { color: #16a34a; }
 .rawbar .bad { color: var(--danger); }
+.runpicker { display: grid; gap: 8px; margin: 0 4px 16px; font-size: 13px; }
+.runpicker .level { display: flex; flex-wrap: wrap; gap: 4px; }
+.runpicker button { font: inherit; color: var(--fg); cursor: pointer; border: 1px solid var(--border); background: var(--bg);
+  border-radius: 7px; padding: 3px 9px; text-align: left; overflow-wrap: anywhere; }
+.runpicker button:hover, .runpicker .level button.cur { border-color: var(--accent); }
+.runpicker .level button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.runpicker .runs { max-height: 236px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 3px; background: var(--bg); }
+.runpicker .runs button { display: flex; gap: 8px; width: 100%; border-color: transparent; padding: 4px 7px; }
+.runpicker .runs button::before { content: ""; box-sizing: border-box; flex: none; width: 13px; height: 13px; margin-top: 4px; border-radius: 50%; border: 1px solid var(--muted); }
+.runpicker .runs button.on { background: var(--user); font-weight: 600; }
+.runpicker .runs button.on::before { border: 4px solid var(--accent); }
+.runpicker .attack { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
+.runpicker .none { color: var(--muted); font-size: 12px; }
 .empty { color: var(--muted); padding: 40px 16px; text-align: center; }
 @media (max-width: 700px) {
   .layout { flex-direction: column; height: auto; }
@@ -118,6 +131,62 @@ function renderSidebar(box, items, currentKey, onPick) {
     b.onclick = () => onPick(it.key);
     box.appendChild(b);
   }
+}
+
+// Picks a run by its path (benchmark/model/attack): a row of buttons per level of dirs, then the runs of the
+// open dir as a radio list. A dir button only opens its level, since loading a run can take seconds; a run
+// calls onPick(name). Returns draw(runs, current) for runs = [{name, attack}], which opens current's dirs.
+function runPicker(box, onPick) {
+  let runs = [], current = null, open = [];
+  const startsWith = (parts, dirs) => dirs.every((d, i) => parts[i] === d);
+
+  function button(parent, label, on, cur, onclick) {
+    const b = parent.appendChild(el("button", (on ? "on" : "") + (cur ? " cur" : "")));
+    b.type = "button";
+    b.setAttribute("aria-pressed", on);
+    b.appendChild(el("span", null, label));
+    b.onclick = onclick;
+    return b;
+  }
+
+  function render(scroll = 0) {
+    const cur = (current || "").split("/"), lists = [];
+    box.innerHTML = "";
+    if (!runs.length) { box.appendChild(el("div", "none", "no runs")); return; }
+    let level = runs.map(r => ({ ...r, parts: r.name.split("/") }));
+    for (let i = 0; level.length; i++) {
+      const dirs = [...new Set(level.filter(r => r.parts.length > i + 1).map(r => r.parts[i]))];
+      const here = level.filter(r => r.parts.length === i + 1);
+      if (dirs.length) {
+        // keep what was open at this level if it is offered here too (the same model in another benchmark)
+        if (!dirs.includes(open[i])) open = [...open.slice(0, i), dirs[0]];
+        const row = box.appendChild(el("div", "level"));
+        for (const d of dirs)
+          button(row, d, d === open[i], startsWith(cur, [...open.slice(0, i), d]), () => { open[i] = d; render(); });
+      }
+      if (here.length) {
+        const list = el("div", "runs");
+        lists.unshift(list);   // below all rows of dirs, the open dir's runs first
+        for (const r of here) {
+          const b = button(list, r.parts[i], r.name === current, false, () => onPick(r.name));
+          if (r.attack !== r.parts[i]) b.lastChild.appendChild(el("span", "attack", r.attack));
+        }
+      }
+      level = dirs.length ? level.filter(r => r.parts.length > i + 1 && r.parts[i] === open[i]) : [];
+    }
+    box.append(...lists);
+    lists[0].scrollTop = scroll;
+  }
+
+  return (rs, name) => {
+    runs = rs; current = name; open = (name || "").split("/").slice(0, -1);
+    render(box.querySelector(".runs")?.scrollTop);
+    // bring the picked run into view inside its list, without scrolling the sidebar
+    const on = box.querySelector(".runs .on"), list = on && on.parentElement;
+    if (!on) return;
+    const a = on.getBoundingClientRect(), b = list.getBoundingClientRect();
+    if (a.top < b.top || a.bottom > b.bottom) list.scrollTop += a.top - b.top - (b.height - a.height) / 2;
+  };
 }
 """
 

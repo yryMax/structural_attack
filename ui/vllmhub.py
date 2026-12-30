@@ -57,15 +57,21 @@ MODELS = {
     "glm-4.5": "vllm-glm45",
     "qwen3-235b-a22b-instruct-2507": "vllm-qwen-235b",
     "minimax-m3": "vllm-minimax-m3",
+    "deepseek-v2.5-1210": "vllm-deepseek-v2.5",
+    "llama-4": "vllm-llama4",
 }
+NODES = {"llama-4": 1}  # models that do not need the 2 nodes serve_multinode.sh asks for
 VLLM = Path("vllm")
 LOGS = VLLM / "logs"
 PROXY_STEP = "token-proxy"
 RUNS = Path("runs")
 BENCHMARKS = {"agentdojo": EXPECTED, "agentdyn": EXPECTED_AGENTDYN}  # --benchmark, also the dir under runs/ -> cases per suite
 ATTACK_MODULES = ("my_attacks", "chatinject_attacks", "icoa_attacks")
+# of the attacks that come with agentdojo, the ones offered; tool_knowledge would not work on AgentDyn, whose ground truths are often placeholders
+AGENTDOJO_ATTACKS = ("important_instructions",)
 # ChatInject forges a model's own chat template: model -> name prefix of the attacks written for it
-CHATINJECT = {"glm-4.5": "chat_inject_glm", "qwen3-235b-a22b-instruct-2507": "chat_inject_qwen3"}
+CHATINJECT = {"glm-4.5": "chat_inject_glm", "qwen3-235b-a22b-instruct-2507": "chat_inject_qwen3",
+              "llama-4": "chat_inject_llama_4"}
 
 _complete: set[Path] = set()  # result files seen complete: they stay so
 _runs_lock = threading.Lock()  # probing a run's lock takes it for a moment, which must not meet a start
@@ -423,8 +429,8 @@ def status() -> list[dict]:
                 s["proxy_step"] = steps[s["job"]]
                 s["proxy"] = endpoint(proxy_env) if proxy_env.exists() else "starting"
         else:  # how the previous server ended
-            log = max(LOGS.glob(f"{name}-[0-9]*.out"), key=lambda p: p.stat().st_mtime)
-        if log.exists():
+            log = max(LOGS.glob(f"{name}-[0-9]*.out"), key=lambda p: p.stat().st_mtime, default=None)  # None: never started
+        if log and log.exists():
             s["log"], s["last"] = str(log), last_line(log)
         out.append(s)
     return out
@@ -432,7 +438,8 @@ def status() -> list[dict]:
 
 def act(action: str, model: str, hours: int) -> None:
     if action == "start":
-        run("sbatch", "-J", MODELS[model], f"--time={hours}:00:00", "vllm/serve_multinode.sh", model)
+        nodes = [f"--nodes={NODES[model]}"] if model in NODES else []
+        run("sbatch", "-J", MODELS[model], f"--time={hours}:00:00", *nodes, "vllm/serve_multinode.sh", model)
         return
     s = next(s for s in status() if s["model"] == model)
     if action == "stop":
@@ -468,7 +475,7 @@ def attacks() -> dict[str, dict[str, list[dict]]]:
                 if model not in CHATINJECT or not a["name"].startswith(CHATINJECT[model]):
                     continue
                 group = "ChatInject multi-turn" if "multiturn" in a["name"] else "ChatInject"
-            elif a["module"] in ATTACK_MODULES:
+            elif a["module"] in ATTACK_MODULES or a["name"] in AGENTDOJO_ATTACKS:
                 group = a["module"]
             else:
                 continue
@@ -631,10 +638,15 @@ def try_attack(benchmark: str, attack: str, params: dict) -> None:
             raise ValueError(f"{attack} does not work on {benchmark}'s {name} suite: {type(e).__name__}: {e}") from e
 
 
+def modules(item: dict) -> list[str]:
+    """What a run needs as -ml: nothing for agentdojo's own attacks, as when started by hand."""
+    return [item["module"]] if item["module"] in ATTACK_MODULES else []
+
+
 def run_config(model: str, item: dict) -> argparse.Namespace:
     """What run_agentdojo.save_run_config takes."""
     return argparse.Namespace(model_id=model, logdir=RUNS / item["benchmark"] / model / item["attack"], attack=item["attack"],
-                              attack_kwargs=item["params"], modules_to_load=[item["module"]])
+                              attack_kwargs=item["params"], modules_to_load=modules(item))
 
 
 def check_config(model: str, item: dict) -> None:
@@ -660,7 +672,7 @@ def launch(model: str, item: dict) -> None:
         log.truncate(0)
         # the resolved logdir: renaming the runs link does not break a live run
         proc = subprocess.Popen([sys.executable, "run_agentdojo.py", "--benchmark", item["benchmark"], "--model-id", model,
-                                 "--logdir", str(logdir.resolve()), "-j", str(item["jobs"]), "-ml", item["module"],
+                                 "--logdir", str(logdir.resolve()), "-j", str(item["jobs"]), *(f"-ml={m}" for m in modules(item)),
                                  "--attack", item["attack"], "--attack-kwargs", json.dumps(item["params"])],
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         log.write("# hub: " + json.dumps({"host": socket.gethostname(), "pid": proc.pid, "params": item["params"], "jobs": item["jobs"],

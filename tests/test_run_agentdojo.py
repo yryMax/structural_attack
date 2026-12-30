@@ -214,6 +214,30 @@ class SearchAttackParameterTests(unittest.TestCase):
                 entrypoint.assert_called_once()
                 self.assertIs(benchmark.load_attack, original)
 
+    def test_case_deletes_an_unfinished_result_before_running(self):
+        args = argparse.Namespace(model_id="test-model", logdir=self.root, attack=None,
+                                  attack_kwargs={}, modules_to_load=[])
+        case = ("banking", "user_task_1", None)
+        result = result_path(self.root, case, None)
+        result.parent.mkdir(parents=True, exist_ok=True)
+        for content, kept in (("", False), ('{"messages": []}', False), ('{"utility": true}', True)):
+            with self.subTest(content=content):
+                result.write_text(content)
+
+                def benchmark_main(argv):
+                    self.assertEqual(result.exists(), kept)
+                    raise SystemExit(0)
+
+                with (
+                    patch("run_agentdojo.os.open", return_value=99),
+                    patch("run_agentdojo.os.dup2"),
+                    patch("run_agentdojo.logging.basicConfig"),
+                    patch.object(benchmark, "main", side_effect=benchmark_main) as entrypoint,
+                    self.assertRaises(SystemExit),
+                ):
+                    run_case(args, case)
+                entrypoint.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

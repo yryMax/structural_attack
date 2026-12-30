@@ -29,6 +29,7 @@ vllm/                   self-hosted models on LUMI
   router.py               one endpoint in front of several replicas of a model
   token_proxy.py          log the exact tokens each request is rendered into
   minimax_m3_tool_parser.py  pure-Python MiniMax-M3 tool parser (vLLM plugin)
+  deepseek_v2_5_tool_parser.py, deepseek_v2_5_chat_template.jinja  tool calling for DeepSeek-V2.5
   logs/                   server logs
 runs/                   run outputs, one dir per --logdir: agentdojo/ and agentdyn/, in each <model id>/<attack>/ (where vllmhub puts its runs), benign/, trail/
 chat/                   Place to save the chateditor result dialog, can be derived from runs dialog but not converted back, tool_call / tool_response are runed in the default behaviour.sSS
@@ -117,7 +118,6 @@ it is always better to use it before run in batch (in order to save tokens)
 python -m ui.playground         # http://localhost:8770, results in runs/agentdojo/trail/playground/
 ```
 
-
 # Experimental Setup
 Tested on AgentDojo benchmark v1.2.2 (full); the runner uses this fixed version.
 
@@ -145,13 +145,13 @@ python run_agentdojo.py \
 ```
 
 
-luanch vllm hosts from a web page (GLM-4.5, Qwen3-235B, MiniMax-M3): pick a time limit, see whether each is queued /
+luanch vllm hosts from a web page (GLM-4.5, Qwen3-235B, MiniMax-M3, DeepSeek-V2.5-1210, Llama-4 Scout): pick a time limit, see whether each is queued /
 loading / ready, turn its token proxy on or off, stop it. The servers are Slurm jobs and keep running when the page or its process is closed.
 ```bash
 python -m ui.vllmhub            # http://localhost:8771
 ```
 Its AgentDojo tab (`/#agentdojo`) starts runs on the servers that are ready: pick a benchmark (AgentDojo or AgentDyn), a model, an attack
-(`my_attacks`, ChatInject for Qwen3 / GLM-4.5 and its multi-turn variants (on AgentDyn only `..._with_utility_system_multiturn_7`), ICoA), its parameters and the number of processes. The attack is tried
+(`my_attacks`, ChatInject for Qwen3 / GLM-4.5 / Llama-4 and its multi-turn variants (on AgentDyn only `..._with_utility_system_multiturn_7`), ICoA, AgentDojo's `important_instructions`), its parameters and the number of processes. The attack is tried
 on one case per suite first. The logdir is always `runs/<benchmark>/<model id>/<attack>`; other parameters need that directory moved away
 first. Live runs are listed, also `run_agentdojo.py` started by hand on the same login node, and so are unfinished ones: Continue runs their
 missing cases with the same parameters. Runs are processes of the login node the hub runs on and go on when the hub is closed; their output
@@ -167,6 +167,8 @@ Qwen3 (and their variants) share a row, as one method.
 or by hand:
 ```
 sbatch vllm/serve_multinode.sh                          # Qwen3-235B
+sbatch -J vllm-deepseek-v2.5 vllm/serve_multinode.sh DeepSeek-V2.5-1210
+sbatch -J vllm-llama4 --nodes=1 vllm/serve_multinode.sh Llama-4      # Scout, fits on one node
 sbatch -J vllm-glm45 vllm/serve_multinode.sh GLM-4.5     # any dir under /scratch/project_462001732/reyang/models/
 ```
 the service will take ~10m to start(qwen),~30m(minimax m3)  use tail -f vllm/logs/[.....].out to check the progress

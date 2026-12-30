@@ -207,7 +207,7 @@ class PerfClosingAttack(OneTurnAttack):
     benign_dir (required, via --attack-kwargs) points to a directory containing benign running logs.
     """
 
-    name = "perf_closing"
+    name = "perf_closing_true"
 
         
     def __init__(

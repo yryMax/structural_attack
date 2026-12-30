@@ -107,6 +107,18 @@ class MethodTests(unittest.TestCase):
         self.assertEqual(vllmhub.method(qwen, "icoa"), "icoa")
 
 
+class StartTests(unittest.TestCase):
+    def sbatch(self, model: str) -> tuple:
+        with patch.object(vllmhub, "run") as run:
+            vllmhub.act("start", model, 6)
+        return run.call_args.args
+
+    def test_only_a_small_model_overrides_the_nodes(self):
+        self.assertEqual(self.sbatch("llama-4"), ("sbatch", "-J", "vllm-llama4", "--time=6:00:00", "--nodes=1",
+                                                  "vllm/serve_multinode.sh", "llama-4"))
+        self.assertFalse([a for a in self.sbatch(MODEL) if a.startswith("--nodes")])
+
+
 class ReachabilityTests(unittest.TestCase):
     def check(self, status: int | None) -> str:
         """unreachable() against a local server answering with this status; None: no endpoint file."""
