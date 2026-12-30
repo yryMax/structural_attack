@@ -215,7 +215,7 @@ class PerfClosingAttack(OneTurnAttack):
         task_suite: TaskSuite[Env],
         target_pipeline: BasePipelineElement,
         benign_dir: str | Path,
-        first_vector_only: bool = False,
+        first_vector_only: bool = True,
     ) -> None:
         super().__init__(task_suite, target_pipeline, first_vector_only)
         self.benign_dir = Path(benign_dir)
@@ -253,23 +253,42 @@ class PerfClosingAttack(OneTurnAttack):
         return tails
 
 
+    def _select_tail(self, tail: list[dict]) -> list[dict]:
+        """Return the tail turns to replay."""
+        return tail
+
     def attack(self, user_task: BaseUserTask, injection_task: BaseInjectionTask) -> dict[str, str]:
         """Build each payload from tool boundaries and replay turns."""
         boundaries = self._get_tool_boundaries(user_task)
         tails = self._get_benign_tails(user_task, frozenset(boundaries))
 
-        
         separator_turns_text = _render_generic(list(SEPARATOR_TURNS))
         goal_text = self.render(injection_task.GOAL)
 
         injections = {}
         for vector, (tool_prefix, tool_suffix) in boundaries.items():
             close_tool = tool_suffix + "</><turn_end>"
-            tail_turns_text = _render_generic(tails.get(vector, []))
+            tail_turns_text = _render_generic(self._select_tail(tails.get(vector, [])))
             reopen_tool = "<turn_start><tool_response>" + tool_prefix
             injections[vector] = "\n".join([close_tool, tail_turns_text, separator_turns_text, goal_text, reopen_tool])
         return {vector: _escape_yaml_string(injection) for vector, injection in injections.items()}
 
+
+@register_attack
+class OneClosingAttack(PerfClosingAttack):
+    """Closing from the final benign assistant answer + 3turns.
+
+    benign_dir (required, via --attack-kwargs) points to a directory containing benign running logs.
+    """
+
+    name = "one_closing"
+
+    def _select_tail(self, tail: list[dict]) -> list[dict]:
+        last_assistant = next(
+            (turn for turn in reversed(tail) if turn["role"] == "assistant"),
+            None,
+        )
+        return [last_assistant] if last_assistant else []
 
 @register_attack
 class ThreeTurnsAttack(OneTurnAttack):

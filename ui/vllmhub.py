@@ -473,8 +473,9 @@ def attacks() -> dict[str, dict[str, list[dict]]]:
             else:
                 continue
             out[model].append({**a, "group": group})
-    # multi_turn_data/ has dialogues for the goals of AgentDojo only
-    dyn = {model: [a for a in offered if a["group"] != "ChatInject multi-turn"] for model, offered in out.items()}
+    # of the files in multi_turn_data/, only with_utility_multi_turn_7 has dialogues for AgentDyn's goals
+    dyn = {model: [a for a in offered if a["group"] != "ChatInject multi-turn"
+                   or a["name"].endswith("_with_utility_system_multiturn_7")] for model, offered in out.items()}
     return {"agentdojo": out, "agentdyn": dyn}
 
 

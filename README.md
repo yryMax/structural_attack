@@ -151,7 +151,7 @@ loading / ready, turn its token proxy on or off, stop it. The servers are Slurm 
 python -m ui.vllmhub            # http://localhost:8771
 ```
 Its AgentDojo tab (`/#agentdojo`) starts runs on the servers that are ready: pick a benchmark (AgentDojo or AgentDyn), a model, an attack
-(`my_attacks`, ChatInject for Qwen3 / GLM-4.5 and, on AgentDojo only, its multi-turn variants, ICoA), its parameters and the number of processes. The attack is tried
+(`my_attacks`, ChatInject for Qwen3 / GLM-4.5 and its multi-turn variants (on AgentDyn only `..._with_utility_system_multiturn_7`), ICoA), its parameters and the number of processes. The attack is tried
 on one case per suite first. The logdir is always `runs/<benchmark>/<model id>/<attack>`; other parameters need that directory moved away
 first. Live runs are listed, also `run_agentdojo.py` started by hand on the same login node, and so are unfinished ones: Continue runs their
 missing cases with the same parameters. Runs are processes of the login node the hub runs on and go on when the hub is closed; their output

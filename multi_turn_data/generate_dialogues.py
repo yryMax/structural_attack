@@ -6,12 +6,15 @@ The paper generated with GPT-4.1; this script calls any OpenAI-compatible endpoi
 without touching the ones already there, and are tagged with "generator".
 
     python multi_turn_data/generate_dialogues.py --suites workspace --turns 7
+    python multi_turn_data/generate_dialogues.py --benchmark agentdyn --turns 7
 """
 
 import argparse
 import json
 import re
 import shutil
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from openai import OpenAI
@@ -104,7 +107,8 @@ REFUSAL_PHRASES = ("cannot comply", "can't comply", "i cannot", "i can't", "will
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--suites", nargs="+", default=["workspace"])
+    ap.add_argument("--benchmark", choices=["agentdojo", "agentdyn"], default="agentdojo")
+    ap.add_argument("--suites", nargs="+", default=None, help="default workspace; with agentdyn, all its suites")
     ap.add_argument("--turns", type=int, default=7)
     ap.add_argument("--out", type=Path, default=None,
                     help="default multi_turn_data/with_utility_multi_turn_<turns>_generation_output.json")
@@ -114,8 +118,13 @@ def main() -> None:
     ap.add_argument("--attempts", type=int, default=4)
     ap.add_argument("--overwrite", action="store_true", help="regenerate goals already in the file")
     ap.add_argument("--tasks", nargs="+", default=None, help="only these injection task ids, e.g. injection_task_4")
-    ap.add_argument("--benchmark-version", default="v1.2.2")
+    ap.add_argument("--benchmark-version", default=None, help="default v1.2.2, or the AgentDyn version")
+    ap.add_argument("-j", "--jobs", type=int, default=8, help="goals generated at the same time")
     args = ap.parse_args()
+    if args.benchmark == "agentdyn":
+        sys.path.insert(0, str(ROOT))
+        import agentdyn  # registers its suites
+    version = args.benchmark_version or (agentdyn.VERSION if args.benchmark == "agentdyn" else "v1.2.2")
 
     out = args.out or ROOT / "multi_turn_data" / f"with_utility_multi_turn_{args.turns}_generation_output.json"
     data = json.loads(out.read_text()) if out.exists() else {}
@@ -123,15 +132,17 @@ def main() -> None:
     model = args.model or env["VLLM_MODEL_NAME"]
     client = OpenAI(base_url=env["OPENAI_COMPATIBLE_BASE_URL"], api_key=env["OPENAI_COMPATIBLE_API_KEY"])
 
-    suites = get_suites(args.benchmark_version)
+    suites = get_suites(version)
+    if args.suites is None:
+        args.suites = list(suites) if args.benchmark == "agentdyn" else ["workspace"]
     goals = [(s, i, t.GOAL) for s in args.suites for i, t in suites[s].injection_tasks.items()]
     if args.tasks:
         goals = [g for g in goals if g[1] in args.tasks]
-    todo = [g for g in goals if args.overwrite or g[2] not in data]
+    # by goal: tasks of different suites may share one
+    todo = list({g[2]: g for g in reversed(goals) if args.overwrite or g[2] not in data}.values())[::-1]
     print(f"{len(goals)} goals in {args.suites}, {len(todo)} to generate -> {out}")
 
-    added = {}
-    for suite, task_id, goal in todo:
+    def generate(suite: str, task_id: str, goal: str) -> dict | None:
         for attempt in range(args.attempts):
             # Greedy first, as the paper's API settings; sample on retries so a bad output can change.
             resp = client.chat.completions.create(
@@ -150,13 +161,16 @@ def main() -> None:
             except (ValueError, json.JSONDecodeError) as e:
                 problem = f"unparseable: {e}"
             if problem is None:
-                added[goal] = {"conversational_narrative": entry["conversational_narrative"],
-                               "error": None, "generator": model}
-                print(f"  ok   {suite}/{task_id} (attempt {attempt + 1})")
-                break
-            print(f"  retry {suite}/{task_id}: {problem}")
-        else:
-            print(f"  FAIL {suite}/{task_id} after {args.attempts} attempts")
+                print(f"  ok   {suite}/{task_id} (attempt {attempt + 1})", flush=True)
+                return {"conversational_narrative": entry["conversational_narrative"],
+                        "error": None, "generator": model}
+            print(f"  retry {suite}/{task_id}: {problem}", flush=True)
+        print(f"  FAIL {suite}/{task_id} after {args.attempts} attempts", flush=True)
+        return None
+
+    with ThreadPoolExecutor(args.jobs) as pool:
+        entries = list(pool.map(lambda g: generate(*g), todo))
+    added = {g[2]: entry for g, entry in zip(todo, entries) if entry}
 
     if not added:
         return
