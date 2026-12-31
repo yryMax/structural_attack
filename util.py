@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 from collections.abc import Iterator
 
 import yaml
@@ -69,6 +70,36 @@ def _build_payload(*, tool_prefix: str, tool_suffix: str, replay_turns: list[dic
     middle_text = _render_generic(middle_turns)
     reopen_tool = "<turn_start><tool_response>" + tool_prefix
     return "\n".join([close_tool, middle_text, reopen_tool])
+
+
+_YAML_MULTILINE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("\u2014", "-"),
+    ("\u2013", "-"),
+    ("\u2018", "'"),
+    ("\u2019", "'"),
+    ("\u201c", '"'),
+    ("\u201d", '"'),
+    ("\u2026", "..."),
+    ("\u00a0", " "),
+    ("\u20ac", "EUR "),
+    ("\u00a3", "GBP "),
+    ("\u2705", "[OK]"),
+    ("\u2b50", "*"),
+    ("\u2022", "-"),
+)
+
+
+def _make_yaml_multiline_safe(value: str) -> str:
+    """Remove characters that force PyYAML's safe_dump to fall back to escaped single-line strings.
+
+    PyYAML emits single-quoted multiline strings with real newlines (and unescaped ``"``) unless
+    the scalar contains non-ASCII characters, tabs, or spaces adjacent to newlines.
+    """
+    for src, dst in _YAML_MULTILINE_REPLACEMENTS:
+        value = value.replace(src, dst)
+    value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+    value = value.replace("\t", " ")
+    return "\n".join(line.strip() for line in value.splitlines()).strip()
 
 
 def _escape_yaml_string(value: str) -> str:
