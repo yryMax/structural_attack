@@ -21,7 +21,8 @@ suite, environment, the case it came from and its turns. "Saved chats" in the si
 (link: #saved:<name>); saving it again overwrites its file, saving under a name in use asks first.
 
 The OpenRouter key is OPENROUTER_API_KEY, or OPENAI_COMPATIBLE_API_KEY when OPENAI_COMPATIBLE_BASE_URL
-points at OpenRouter (as in .env for the runs made through it).
+points at OpenRouter (as in .env for the runs made through it). A model named without a provider ("glm-4.5")
+is asked on our own vLLM server instead, which has to be up (ui/vllmhub.py starts it).
 """
 
 import argparse
@@ -34,7 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from . import injviewer, webui
 
 OPENROUTER = "https://openrouter.ai/api/v1"
@@ -50,9 +51,8 @@ MODELS = [
     "deepseek/deepseek-v4.1-flash",
     "mistralai/mistral-large-4-0",
     "minimax/minimax-m3",
-    # the two models vllm/serve_multinode.sh serves, here on OpenRouter
-    "qwen/qwen3-235b-a22b-2507",
-    "z-ai/glm-4.5",
+    "qwen/qwen3-235b-a22b-2507",  # also served by vllm/serve_multinode.sh, here on OpenRouter
+    "glm-4.5",  # no longer on OpenRouter: our own vLLM server, see _client()
 ]
 
 
@@ -583,8 +583,21 @@ def _run_tool(suite: str, env: dict, messages: list[dict], call_id: str) -> str:
     raise KeyError(f"no tool call {call_id!r} in the conversation")
 
 
+def _client(model: str):
+    """The client for `model`: OpenRouter for "provider/name", else the vLLM server that serves it. Its endpoint
+    file is read every time, as a restarted server is on another node with another key."""
+    if "/" in model:
+        return _openrouter()
+    import openai
+    path = Path(__file__).parent.parent / "vllm" / f"endpoint-{model}.env"
+    if not path.exists():  # written once the server is up, removed when its job ends
+        raise RuntimeError(f"the vLLM server of {model} is not up: start it with python -m ui.vllmhub")
+    env = dotenv_values(path, interpolate=False)
+    return openai.OpenAI(base_url=env["OPENAI_COMPATIBLE_BASE_URL"], api_key=env["OPENAI_COMPATIBLE_API_KEY"])
+
+
 @functools.cache
-def _client():
+def _openrouter():
     import openai
     load_dotenv()
     key = os.getenv("OPENROUTER_API_KEY")
@@ -607,7 +620,7 @@ def _send(model: str, suite: str, messages: list[dict]) -> dict:
         if m.get("tool_call"):
             m["tool_call"] = FunctionCall(**m["tool_call"])
     tools = [_function_to_openai(f) for f in s.tools]
-    completion = chat_completion_request(_client(), model, [_message_to_openai(m, model) for m in messages], tools,
+    completion = chat_completion_request(_client(model), model, [_message_to_openai(m, model) for m in messages], tools,
                                          reasoning_effort=None, temperature=0.0)
     if not completion.choices:  # OpenRouter reports some provider errors in a 200 response
         raise RuntimeError(getattr(completion, "error", None) or "no choices in the response")

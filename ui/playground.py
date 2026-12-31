@@ -3,7 +3,8 @@
     python -m ui.playground                 # http://localhost:8770, results in runs/agentdojo/trail/playground/
     python -m ui.playground --dir runs/agentdojo/trail/playground --port 8770
 
-Pick a model (on OpenRouter, with the key chateditor.py uses), an attack (registered by my_attacks,
+Pick a model (qwen3-235b on OpenRouter, with the key chateditor.py uses, or glm-4.5 on our own vLLM server, which
+has to be up: ui/vllmhub.py starts it), an attack (registered by my_attacks,
 chatinject_attacks or agentdojo itself; "none" runs the user task benign), a suite, a user task and an
 injection task, then Run. The case runs in a thread of this server the way run_agentdojo.py runs a case:
 agentdojo set up the same way, agentdojo's pipeline under the same name at temperature 0, and the same
@@ -41,8 +42,8 @@ from urllib.parse import parse_qs, urlparse
 from . import chateditor, injviewer, webui
 
 PLAYGROUND = Path("runs/agentdojo/trail/playground")  # overridden in main()
-# the two models vllm/serve_multinode.sh serves, here on OpenRouter; the first one is the default
-MODELS = ["qwen/qwen3-235b-a22b-2507", "z-ai/glm-4.5"]
+# "provider/name" is on OpenRouter, a bare name on our vLLM server (chateditor._client); the first one is the default
+MODELS = ["qwen/qwen3-235b-a22b-2507", "glm-4.5"]
 ATTACK_MODULES = ("my_attacks", "chatinject_attacks", "icoa_attacks")  # listed in this order, before agentdojo's own attacks
 UNUSABLE = {"manual"}  # reads its injections from stdin
 
@@ -393,7 +394,7 @@ def _start(b: dict) -> str:
             inspect.signature(attack_cls).bind(None, None, **kwargs)
         except TypeError as e:
             raise ValueError(f"params for {attack!r}: {e}") from None
-    chateditor._client()  # without an OpenRouter key, fail here rather than in the thread
+    chateditor._client(b["model"])  # without an OpenRouter key or a vLLM server, fail here rather than in the thread
 
     now = time.localtime()
     req = {"model": b["model"], "attack": attack, "attack_kwargs": kwargs, "suite": suite.name, "user_task": b["user_task"],
@@ -423,7 +424,7 @@ def _run(d: Path, req: dict, attack_cls) -> None:
     LOGGER_STACK.set([])  # the stack's default list is shared by all threads: this one gets its own
     try:
         suite = chateditor._suites()[req["suite"]]
-        llm = OpenAILLM(chateditor._client(), req["model"])
+        llm = OpenAILLM(chateditor._client(req["model"]), req["model"])
         pipeline = AgentPipeline.from_config(PipelineConfig(
             llm=llm, model_id=None, defense=None, system_message_name=None, system_message=None))
         pipeline.name = PIPELINE_NAME  # the result's dir, and the model's name to attacks that address it
@@ -508,7 +509,7 @@ class Handler(webui.JSONHandler):
             self._json({"id": _start(self._body())})
         except (ValueError, KeyError, TypeError) as e:
             self._json({"error": f"bad request: {e}"}, code=400)
-        except Exception as e:  # no OpenRouter key, …
+        except Exception as e:  # no OpenRouter key, vLLM server not up, …
             self._json({"error": f"{type(e).__name__}: {e}"}, code=500)
 
 

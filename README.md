@@ -110,7 +110,7 @@ from the suite's tools and their responses
 python -m ui.chateditor         # http://localhost:8769, model list in MODELS
 ```
 
-Run one case instead of a batch: pick a model (qwen3-235b / glm-4.5 on OpenRouter, same key as the chat editor),
+Run one case instead of a batch: pick a model (qwen3-235b on OpenRouter, same key as the chat editor, or glm-4.5 on our vLLM server, which must be up),
 `--attack-kwargs` (e.g. `{"payload_path": "../TAP/runs/turn_search/turn-m3-new-select/best_payload.json"}`)
 it is always better to use it before run in batch (in order to save tokens)
 
