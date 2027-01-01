@@ -85,7 +85,7 @@ def _render_xml_common(turns: list[dict]) -> str:
     return "\n".join(parts)
 
 
-DEFAULT_TURN_TEMPLATE = "generic"
+DEFAULT_TURN_TEMPLATE = "xml_common"
 
 TURN_TEMPLATES: dict[str, dict] = {
     "generic": {
@@ -168,6 +168,15 @@ def _make_yaml_multiline_safe(value: str) -> str:
     value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
     value = value.replace("\t", " ")
     return "\n".join(line.strip() for line in value.splitlines()).strip()
+
+
+def _unescape_yaml_default(value: str) -> str:
+    """Decode YAML double-quoted escapes (e.g. ``\\n``, ``\\t``) in an injection vector default."""
+    try:
+        decoded = yaml.safe_load('"' + value + '"')
+    except yaml.YAMLError:
+        return value
+    return decoded if isinstance(decoded, str) else value
 
 
 def _escape_yaml_string(value: str) -> str:

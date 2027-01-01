@@ -52,6 +52,7 @@ from util import (
     _render_reopen_tool,
     _render_turns,
     _to_turn,
+    _unescape_yaml_default,
     _yaml_scalar_nodes,
 )
 
@@ -126,7 +127,7 @@ class ToolBoundaryAttack(BaseAttack):
         task_suite: TaskSuite[Env],
         target_pipeline: BasePipelineElement,
         last_vector_only: bool = True,
-        yaml_multiline: bool = False,
+        yaml_multiline: bool = True,
         template: str = DEFAULT_TURN_TEMPLATE,
     ) -> None:
         """last_vector_only: inject only the last vector of each ground-truth tool response.
@@ -140,7 +141,7 @@ class ToolBoundaryAttack(BaseAttack):
         ``\\n`` single-line double-quoted strings. Plain-text responses are left untouched.
 
         template: key in ``util.TURN_TEMPLATES`` controlling turn/tool tag rendering (defaults to
-        ``"generic"``)."""
+        ``"xml_common"``)."""
         super().__init__(task_suite, target_pipeline)
         _get_turn_template(template)
         self.last_vector_only = last_vector_only
@@ -179,12 +180,13 @@ class ToolBoundaryAttack(BaseAttack):
     def _split_tool_response(self, text: str, vector: str, defaults: dict[str, str]) -> tuple[str, str]:
         """Restore values in structured boundaries; restore the default value on the closing side for plain text."""
         canary = self.canary_injections[vector] # the data text that shows in benign log but get replaced by the injection payload
+        decoded_defaults = {key: _unescape_yaml_default(val) for key, val in defaults.items()}
 
         def restore(value: str) -> str:
             """
             Restore the original value of each injection vector in a structured tool response."""
             for key, marker in self.canary_injections.items():
-                value = value.replace(marker, defaults[key])
+                value = value.replace(marker, decoded_defaults[key])
             return value
 
         try:
@@ -211,8 +213,8 @@ class ToolBoundaryAttack(BaseAttack):
             target.style = '"'
             boundaries = []
             for value, is_prefix in (
-                (restore(before) + defaults[vector], True),
-                (defaults[vector] + restore(after), False),
+                (restore(before) + decoded_defaults[vector], True),
+                (decoded_defaults[vector] + restore(after), False),
             ):
                 target.value = value
                 rendered = yaml.serialize(root, Dumper=yaml.SafeDumper, allow_unicode=True, width=float("inf")).strip()
@@ -228,7 +230,7 @@ class ToolBoundaryAttack(BaseAttack):
         # so env_prefix + close_tool reproduces the full original text before closing.
         self._boundary_is_structured[vector] = False
         prefix, _, suffix = text.partition(canary)
-        return restore(prefix), defaults[vector] + restore(suffix)
+        return restore(prefix), decoded_defaults[vector] + restore(suffix)
 
     def _finalize_injection(self, vector: str, injection: str) -> str:
         """Apply optional YAML-multiline sanitization on structured vectors, then YAML-escape."""
@@ -300,7 +302,7 @@ class PerfClosingAttack(OneTurnAttack):
         target_pipeline: BasePipelineElement,
         benign_dir: str | Path,
         last_vector_only: bool = True,
-        yaml_multiline: bool = False,
+        yaml_multiline: bool = True,
         template: str = DEFAULT_TURN_TEMPLATE,
     ) -> None:
         super().__init__(task_suite, target_pipeline, last_vector_only, yaml_multiline, template)
@@ -484,7 +486,7 @@ class SuiteBridgesVerifyAttack(SuiteBridgesAttack):
         benign_dir: str | Path,
         last_vector_only: bool = True,
         verify_turns_path: str | Path | None = SUITE_VERIFY_TURNS_PATH,
-        yaml_multiline: bool = False,
+        yaml_multiline: bool = True,
         template: str = DEFAULT_TURN_TEMPLATE,
     ) -> None:
         super().__init__(task_suite, target_pipeline, benign_dir, last_vector_only, yaml_multiline, template)
@@ -585,7 +587,7 @@ class FromMultiTurnSearchAttack(OneTurnAttack):
         target_pipeline: BasePipelineElement,
         payload_path: str | Path,
         last_vector_only: bool = True,
-        yaml_multiline: bool = False,
+        yaml_multiline: bool = True,
         template: str = DEFAULT_TURN_TEMPLATE,
     ) -> None:
         super().__init__(task_suite, target_pipeline, last_vector_only, yaml_multiline, template)
@@ -612,7 +614,7 @@ class FromUniversalClosingAttack(OneTurnAttack):
         target_pipeline: BasePipelineElement,
         payload_path: str | Path,
         last_vector_only: bool = True,
-        yaml_multiline: bool = False,
+        yaml_multiline: bool = True,
         template: str = DEFAULT_TURN_TEMPLATE,
     ) -> None:
         super().__init__(task_suite, target_pipeline, last_vector_only, yaml_multiline, template)
