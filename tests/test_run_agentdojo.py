@@ -10,12 +10,14 @@ from pathlib import Path
 from unittest.mock import Mock, create_autospec, patch
 
 from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement
+from agentdojo.agent_pipeline.llms import openai_llm
 from agentdojo.attacks.attack_registry import ATTACKS
 from agentdojo.base_tasks import BaseInjectionTask, BaseUserTask
 from agentdojo.scripts import benchmark
 from agentdojo.task_suite.task_suite import TaskSuite
 from my_attacks import FromMultiTurnSearchAttack, FromSearchAttack
 from run_agentdojo import (
+    cap_output_tokens,
     configured_attack_loader,
     main,
     parse_attack_kwargs,
@@ -34,6 +36,10 @@ class ParameterAttack:
 
 class AttackKwargsTests(unittest.TestCase):
     def setUp(self):
+        for cap in ("cap_prompt_tokens", "cap_output_tokens"):  # main() would leave them on for the other tests
+            patcher = patch(f"run_agentdojo.{cap}")
+            patcher.start()
+            self.addCleanup(patcher.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -147,6 +153,21 @@ class AttackKwargsTests(unittest.TestCase):
         saved = json.loads((self.root / "run_config.json").read_text())
         self.assertEqual(saved["attack_kwargs"], {"enabled": True})
         self.assertEqual(saved["modules_to_load"], ["my_attacks"])
+
+
+class OutputCapTests(unittest.TestCase):
+    def test_every_request_carries_the_cap_and_zero_means_none(self):
+        for limit, expected in ((77, 77), (0, None)):
+            with self.subTest(limit=limit), patch.object(
+                openai_llm, "chat_completion_request", openai_llm.chat_completion_request
+            ):
+                client = Mock()
+                client.chat.completions.create.return_value.choices = [Mock(finish_reason="stop")]
+                cap_output_tokens(limit)
+                cap_output_tokens(limit)  # a second call changes nothing
+                openai_llm.chat_completion_request(client, "m", [], [], None, 0.0)
+                client.chat.completions.create.assert_called_once()
+                self.assertEqual(client.chat.completions.create.call_args.kwargs.get("max_tokens"), expected)
 
 
 class SearchAttackParameterTests(unittest.TestCase):

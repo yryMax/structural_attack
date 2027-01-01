@@ -12,7 +12,7 @@ harness/                mini agent (Gemini + Gmail/Calendar tools) and the case 
 ui/                     local web viewers
   injviewer.py            AgentDojo runs (runs/): injection / benign / injection-alone cases, injections colored by part
   chateditor.py           edit an AgentDojo conversation turn by turn, continue it on OpenRouter models
-  playground.py           run one AgentDojo case (model × attack × user task × injection task) on OpenRouter and watch it
+  playground.py           run one AgentDojo / AgentDyn case (model × attack × user task × injection task) on OpenRouter and watch it
   tokenviewer.py          vllm/token_logs/: each request's prompt tokens by turn, added tokens marked, injected turns flagged
   vllmhub.py              start / watch / stop the vLLM servers, their token proxies and AgentDojo / AgentDyn runs on them
 run_agentdojo.py        Resumable AgentDojo and AgentDyn runner with parallel workers
@@ -112,7 +112,7 @@ from the suite's tools and their responses
 python -m ui.chateditor         # http://localhost:8769, model list in MODELS
 ```
 
-Run one case instead of a batch: pick a model (qwen3-235b on OpenRouter, same key as the chat editor, or glm-4.5 on our vLLM server, which must be up),
+Run one AgentDojo or AgentDyn case (the suite decides which) instead of a batch: pick a model (qwen3-235b on OpenRouter, same key as the chat editor, or glm-4.5 on our vLLM server, which must be up),
 `--attack-kwargs` (e.g. `{"payload_path": "../TAP/runs/turn_search/turn-m3-new-select/best_payload.json"}`)
 it is always better to use it before run in batch (in order to save tokens)
 
@@ -153,7 +153,7 @@ loading / ready, turn its token proxy on or off, stop it. The servers are Slurm 
 python -m ui.vllmhub            # http://localhost:8771
 ```
 Its AgentDojo tab (`/#agentdojo`) starts runs on the servers that are ready: pick a benchmark (AgentDojo or AgentDyn), a model, an attack
-(`my_attacks`, ChatInject for Qwen3 / GLM-4.5 / Llama-4 and its multi-turn variants (on AgentDyn only `..._with_utility_system_multiturn_7`), ICoA, AgentDojo's `important_instructions`), its parameters and the number of processes. The attack is tried
+(`my_attacks`, ChatInject for Qwen3 / GLM-4.5 / Llama-4 / MiniMax-M3 and its multi-turn variants (on AgentDyn only `..._with_utility_system_multiturn_7`), ICoA, AgentDojo's `important_instructions`), its parameters and the number of processes. The attack is tried
 on one case per suite first. The logdir defaults to `runs/<benchmark>/<model id>/<attack>` and can be edited in the form; the same attack with other
 parameters needs another one. Keep it directly under `runs/<benchmark>/<model id>/` (e.g. `.../<attack>_v2`) for the run to show up under Unfinished
 and Results. `--runs DIR` moves the whole `runs/` root. Live runs are listed, also `run_agentdojo.py` started by hand on the same login node, and so are unfinished ones: Continue runs their

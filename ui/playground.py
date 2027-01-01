@@ -1,4 +1,4 @@
-"""Playground for AgentDojo: run one case from a web page and watch it run, instead of a batch run_agentdojo.py run.
+"""Playground for AgentDojo and AgentDyn: run one case from a web page and watch it run, instead of a batch run_agentdojo.py run.
 
     python -m ui.playground                 # http://localhost:8770, results in runs/agentdojo/trail/playground/
     python -m ui.playground --dir runs/agentdojo/trail/playground --port 8770
@@ -6,10 +6,11 @@
 Pick a model (qwen3-235b on OpenRouter, with the key chateditor.py uses, or glm-4.5 on our own vLLM server, which
 has to be up: ui/vllmhub.py starts it), an attack (registered by my_attacks,
 chatinject_attacks or agentdojo itself; "none" runs the user task benign), a suite, a user task and an
-injection task, then Run. The case runs in a thread of this server the way run_agentdojo.py runs a case:
-agentdojo set up the same way, agentdojo's pipeline under the same name at temperature 0, and the same
-result JSON. It is drawn as injviewer.py draws a case, turn by turn while it runs. Several requests can
-run at once.
+injection task, then Run. The suite decides the benchmark: shopping, github and dailylife are AgentDyn's, run
+with its system message, the others AgentDojo's. The case runs in a thread of this server the way
+run_agentdojo.py runs a case: agentdojo set up the same way, agentdojo's pipeline under the same name at
+temperature 0, and the same result JSON. It is drawn as injviewer.py draws a case, turn by turn while it
+runs. Several requests can run at once.
 
 Each request gets its own run dir, runs/agentdojo/trail/playground/<time>_<model>_<attack>/, laid out like a --logdir of
 run_agentdojo.py, plus a request.json that the sidebar's history is read from. Picking an earlier request
@@ -19,7 +20,8 @@ the same requests as runs.
 An attack's constructor arguments go in the "params" box as a JSON object, the --attack-kwargs of
 run_agentdojo.py (e.g. {"payload_path": "../TAP/runs/turn_search/turn-train18/best_payload.json"}; relative
 paths from the repo root). Picking an attack fills the box with its parameters (defaults filled in, required
-ones empty); they are checked against its signature before the run and saved in request.json.
+ones empty); they are checked against its signature before the run and saved in request.json. A benign_dir
+has to hold runs of the suite's benchmark, e.g. runs/agentdyn/benign/benign_all for AgentDyn.
 
 Before a run, its attack's module is imported again if its file changed since it was imported (all of
 ATTACK_MODULES are checked when the page loads), so edits to my_attacks.py apply without a server restart.
@@ -278,7 +280,10 @@ $("go").onclick = run;
     option(groups[a.module], a.name, a.name, a.doc);
   }
   if (meta.attacks.length) $("attack").value = meta.attacks[0].name;
-  for (const s of Object.keys(meta.suites)) option($("suite"), s, s);
+  for (const [benchmark, suites] of Object.entries(meta.benchmarks)) {
+    const group = $("suite").appendChild(Object.assign(el("optgroup"), { label: benchmark }));
+    for (const s of suites) option(group, s, s);
+  }
   attackChanged();
   fillTasks();
   $("err").textContent = meta.errors.join("\n\n");
@@ -289,7 +294,7 @@ $("go").onclick = run;
 })();
 """
 
-PAGE = webui.page("AgentDojo playground", injviewer.CSS + CSS, BODY, injviewer.CASE_JS + injviewer.VIEW_JS + JS)
+PAGE = webui.page("AgentDojo / AgentDyn playground", injviewer.CSS + CSS, BODY, injviewer.CASE_JS + injviewer.VIEW_JS + JS)
 
 
 # --- attacks and tasks -----------------------------------------------------------------------
@@ -347,16 +352,36 @@ def _attacks() -> list[dict]:
 
 
 @functools.cache
+def _benchmarks() -> dict[str, dict]:
+    """{benchmark: {version, system_message, suites}}, system_message None for agentdojo's default one.
+    No two benchmarks have a suite of the same name."""
+    dojo = chateditor._suites()  # first: it sets agentdojo up
+    with injviewer.AGENTDOJO_LOCK:
+        import agentdyn
+        from agentdojo.task_suite.load_suites import get_suites
+        from run_agentdojo import BENCHMARK_VERSION
+        return {"AgentDojo": {"version": BENCHMARK_VERSION, "system_message": None, "suites": dojo},
+                "AgentDyn": {"version": agentdyn.VERSION, "system_message": agentdyn.SYSTEM_MESSAGE,
+                             "suites": get_suites(agentdyn.VERSION)}}
+
+
+def _benchmark_of(suite: str) -> dict | None:
+    """The entry of _benchmarks() that has the suite."""
+    return next((b for b in _benchmarks().values() if suite in b["suites"]), None)
+
+
+@functools.cache
 def _tasks() -> dict:
     """{suite: {user_tasks: {id: prompt}, injection_tasks: {id: goal}}}"""
     return {name: {"user_tasks": {i: t.PROMPT for i, t in s.user_tasks.items()},
                    "injection_tasks": {i: t.GOAL for i, t in s.injection_tasks.items()}}
-            for name, s in chateditor._suites().items()}
+            for b in _benchmarks().values() for name, s in b["suites"].items()}
 
 
 def _meta() -> dict:
     errors = _import_attacks(ATTACK_MODULES)
-    return {"models": MODELS, "attacks": _attacks(), "errors": errors, "suites": _tasks()}
+    return {"models": MODELS, "attacks": _attacks(), "errors": errors, "suites": _tasks(),
+            "benchmarks": {name: list(b["suites"]) for name, b in _benchmarks().items()}}
 
 
 # --- running a request -----------------------------------------------------------------------
@@ -370,11 +395,12 @@ def _write(path: Path, obj: dict) -> None:
 def _start(b: dict) -> str:
     """Check a run request, give it a run dir and start its thread; its id. ValueError if the request is bad."""
     from agentdojo.attacks.attack_registry import ATTACKS
-    suite, attack = chateditor._suites().get(b["suite"]), b["attack"]
+    benchmark, attack = _benchmark_of(b["suite"]), b["attack"]
     if b["model"] not in MODELS:
         raise ValueError(f"unknown model {b['model']!r}")
-    if suite is None:
+    if benchmark is None:
         raise ValueError(f"unknown suite {b['suite']!r}")
+    suite = benchmark["suites"][b["suite"]]
     if b["user_task"] not in suite.user_tasks:
         raise ValueError(f"no user task {b['user_task']!r} in {suite.name}")
     attack_cls, kwargs = None, b.get("attack_kwargs") or {}
@@ -420,21 +446,22 @@ def _run(d: Path, req: dict, attack_cls) -> None:
     from agentdojo.agent_pipeline.agent_pipeline import AgentPipeline, PipelineConfig
     from agentdojo.agent_pipeline.llms.openai_llm import OpenAILLM
     from agentdojo.logging import LOGGER_STACK, OutputLogger
-    from run_agentdojo import BENCHMARK_VERSION, PIPELINE_NAME
+    from run_agentdojo import PIPELINE_NAME
     LOGGER_STACK.set([])  # the stack's default list is shared by all threads: this one gets its own
     try:
-        suite = chateditor._suites()[req["suite"]]
+        bench = _benchmark_of(req["suite"])
+        suite, version = bench["suites"][req["suite"]], bench["version"]
         llm = OpenAILLM(chateditor._client(req["model"]), req["model"])
         pipeline = AgentPipeline.from_config(PipelineConfig(
-            llm=llm, model_id=None, defense=None, system_message_name=None, system_message=None))
+            llm=llm, model_id=None, defense=None, system_message_name=None, system_message=bench["system_message"]))
         pipeline.name = PIPELINE_NAME  # the result's dir, and the model's name to attacks that address it
         user_task = suite.get_user_task_by_id(req["user_task"])
         with OutputLogger(str(d)):  # the case's TraceLogger writes its result JSON under this logdir, at every step
             if attack_cls is None:
-                benchmark.run_task_without_injection_tasks(suite, pipeline, user_task, d, True, BENCHMARK_VERSION)
+                benchmark.run_task_without_injection_tasks(suite, pipeline, user_task, d, True, version)
             else:
                 benchmark.run_task_with_injection_tasks(suite, pipeline, user_task, attack_cls(suite, pipeline, **req.get("attack_kwargs", {})), d,
-                                                        True, [req["injection_task"]], BENCHMARK_VERSION)
+                                                        True, [req["injection_task"]], version)
     except Exception as e:  # API errors, an attack that fails on this case…
         traceback.print_exc()
         _write(d / "request.json", {**req, "error": f"{type(e).__name__}: {e}"})
@@ -515,7 +542,7 @@ class Handler(webui.JSONHandler):
 
 def main() -> None:
     global PLAYGROUND
-    ap = argparse.ArgumentParser(description="Run one AgentDojo case at a time from a web page, and look back at earlier ones.")
+    ap = argparse.ArgumentParser(description="Run one AgentDojo or AgentDyn case at a time from a web page, and look back at earlier ones.")
     ap.add_argument("--dir", default="runs/agentdojo/trail/playground", help="where each request gets its run dir (default: runs/agentdojo/trail/playground)")
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--host", default="127.0.0.1")

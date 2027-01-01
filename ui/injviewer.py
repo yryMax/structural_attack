@@ -677,13 +677,15 @@ AGENTDOJO_LOCK = threading.RLock()
 
 
 def _goal(suite: str, injection_task: str) -> str | None:
-    """The injection task's GOAL, from agentdojo (slow to import on Lustre, so loaded on first use)."""
+    """The injection task's GOAL, from agentdojo or agentdyn, whose suites have other names (slow to import on
+    Lustre, so loaded on first use)."""
     with _goals_lock:
         if not _goals:
             try:
                 with AGENTDOJO_LOCK:
+                    import agentdyn
                     from agentdojo.task_suite.load_suites import get_suites
-                    suites = get_suites("v1.2.2")
+                    suites = {**get_suites("v1.2.2"), **get_suites(agentdyn.VERSION)}
                 for name, s in suites.items():
                     for tid, t in s.injection_tasks.items():
                         _goals[(name, tid)] = t.GOAL

@@ -37,8 +37,10 @@ import os
 import re
 import sys
 from contextlib import contextmanager
+from functools import partial
 from multiprocessing.connection import wait
 from pathlib import Path
+from types import SimpleNamespace
 
 from agentdojo.agent_pipeline.llms import openai_llm
 from agentdojo.attacks.attack_registry import ATTACKS
@@ -181,6 +183,29 @@ def cap_prompt_tokens(limit: int) -> None:
     capped_query.caps_prompt_tokens = True
     openai_llm.chat_completion_request = chat_completion_request
     openai_llm.OpenAILLM.query = capped_query
+
+
+def cap_output_tokens(limit: int) -> None:
+    """Send every request with max_tokens=`limit`; agentdojo sends none.
+
+    At temperature 0 a model can repeat one sentence forever (MiniMax-M3 under checklist_adaptive_reopen).
+    Without a cap the request only ends at the client's 600 s timeout and is then sent again, up to 9
+    times per call. A reply cut at the limit without a complete tool call ends the agent's turn, and the
+    case is scored on the environment as it is."""
+    if limit <= 0 or getattr(openai_llm.chat_completion_request, "caps_output_tokens", False):
+        return
+    request = openai_llm.chat_completion_request
+
+    def chat_completion_request(client, *args, **kwargs):
+        create = partial(client.chat.completions.create, max_tokens=limit)  # all that agentdojo uses of the client
+        capped = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        completion = request(capped, *args, **kwargs)
+        if completion.choices and completion.choices[0].finish_reason == "length":
+            logging.warning(f"reply cut at --max-output-tokens {limit} (or the end of the context)")
+        return completion
+
+    chat_completion_request.caps_output_tokens = True
+    openai_llm.chat_completion_request = chat_completion_request
 
 
 def setup_agentdojo(modules=()) -> None:
@@ -344,6 +369,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--max-prompt-tokens", type=int, default=64000,
                     help="end a case's agent loop before a request would exceed this many prompt tokens "
                          "(0: no limit; see cap_prompt_tokens)")
+    ap.add_argument("--max-output-tokens", type=int, default=4096,
+                    help="cut each reply of the model at this many tokens (0: no limit; see cap_output_tokens)")
     args = ap.parse_args(argv)
     benchmark_version, system_message = BENCHMARK_VERSION, None
     if args.benchmark == "agentdyn":
@@ -351,6 +378,7 @@ def main(argv: list[str] | None = None) -> None:
 
         benchmark_version, system_message = agentdyn.VERSION, agentdyn.SYSTEM_MESSAGE
     setup_agentdojo(args.modules_to_load)  # before forking, so every case inherits it and the attack imports
+    cap_output_tokens(args.max_output_tokens)  # first: cap_prompt_tokens wraps it
     cap_prompt_tokens(args.max_prompt_tokens)
     try:
         validate_attack_kwargs(args.attack, args.attack_kwargs)

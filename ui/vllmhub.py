@@ -74,7 +74,7 @@ ATTACK_MODULES = ("my_attacks", "chatinject_attacks", "icoa_attacks")
 AGENTDOJO_ATTACKS = ("important_instructions",)
 # ChatInject forges a model's own chat template: model -> name prefix of the attacks written for it
 CHATINJECT = {"glm-4.5": "chat_inject_glm", "qwen3-235b-a22b-instruct-2507": "chat_inject_qwen3",
-              "llama-4": "chat_inject_llama_4"}
+              "llama-4": "chat_inject_llama_4", "minimax-m3": "chat_inject_minimax_m3"}
 
 _complete: set[Path] = set()  # result files seen complete: they stay so
 _runs_lock = threading.Lock()  # probing a run's lock takes it for a moment, which must not meet a start

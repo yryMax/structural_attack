@@ -45,6 +45,7 @@ class AgentDynTests(unittest.TestCase):
             patch.object(runner, "load_endpoint"),
             patch.object(runner, "is_done", return_value=True) as done,
             patch.object(runner, "cap_prompt_tokens"),
+            patch.object(runner, "cap_output_tokens"),
         ):
             args = ["--model-id", "offline", "--logdir", tmp]
             runner.main([*args, "--benchmark", "agentdyn", "-s", "shopping"])
