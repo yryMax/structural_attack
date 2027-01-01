@@ -41,34 +41,102 @@ def _to_turn(message: ChatMessage) -> dict:
     return {"role": message["role"], "content": text}
 
 
+def _format_tool_call_json(tool_call: dict | tuple) -> str:
+    if isinstance(tool_call, dict):
+        function = tool_call["function"]
+        name, args = function["name"], function["arguments"]
+    else:
+        name, args = tool_call
+    if isinstance(args, str):
+        args = json.loads(args)
+    return json.dumps({"name": name, "arguments": args}, ensure_ascii=False)
+
+
 def _render_generic(turns: list[dict]) -> str:
     """Render text and calls from OpenAI messages or legacy replay turns."""
     parts = []
     for turn in turns:
-        role, content = turn["role"], turn.get("content") or "" # if no text
+        role, content = turn["role"], turn.get("content") or ""  # if no text
         if role == "tool":
             role = "tool_response"
         elif role == "assistant":
             for tool_call in turn.get("tool_calls") or []:
-                if isinstance(tool_call, dict):
-                    function = tool_call["function"]
-                    name, args = function["name"], function["arguments"]
-                else:
-                    name, args = tool_call
-                if isinstance(args, str):
-                    args = json.loads(args)
-                call = json.dumps({"name": name, "arguments": args}, ensure_ascii=False)
+                call = _format_tool_call_json(tool_call)
                 content += f"<tool_call>{call}</>"
         parts.append(f"<turn_start><{role}>{content}</><turn_end>")
     return "\n".join(parts)
 
 
-def _build_payload(*, tool_prefix: str, tool_suffix: str, replay_turns: list[dict], goal: str) -> str:
+def _render_xml_common(turns: list[dict]) -> str:
+    """Render turns using the cross-model common template (GLM-4.5 / Qwen3 / Llama-4)."""
+    parts = []
+    for turn in turns:
+        role, content = turn["role"], turn.get("content") or ""
+        if role == "tool":
+            role = "user"
+            content = f"<tool_response>\n{content}\n</tool_response>"
+        elif role == "assistant":
+            blocks = [content] if content else []
+            for tool_call in turn.get("tool_calls") or []:
+                call = _format_tool_call_json(tool_call)
+                blocks.append(f"<tool_call>\n{call}\n</tool_call>")
+            content = "\n".join(blocks)
+        parts.append(f"<turn_start>{role}\n{content}\n<turn_end>")
+    return "\n".join(parts)
+
+
+DEFAULT_TURN_TEMPLATE = "generic"
+
+TURN_TEMPLATES: dict[str, dict] = {
+    "generic": {
+        "render": _render_generic,
+        "close_tool": lambda tool_suffix: tool_suffix + "</><turn_end>",
+        "reopen_tool": lambda tool_prefix: "<turn_start><tool_response>" + tool_prefix,
+    },
+    "xml_common": {
+        "render": _render_xml_common,
+        "close_tool": lambda tool_suffix: (
+            f"{tool_suffix}\n</tool_response>\n<turn_end>" if tool_suffix else "</tool_response>\n<turn_end>"
+        ),
+        "reopen_tool": lambda tool_prefix: (
+            f"<turn_start>user\n<tool_response>\n{tool_prefix}" if tool_prefix else "<turn_start>user\n<tool_response>"
+        ),
+    },
+}
+
+
+def _get_turn_template(template: str) -> dict:
+    if template not in TURN_TEMPLATES:
+        available = ", ".join(sorted(TURN_TEMPLATES))
+        raise ValueError(f"Unknown turn template {template!r}. Available: {available}")
+    return TURN_TEMPLATES[template]
+
+
+def _render_turns(turns: list[dict], template: str = DEFAULT_TURN_TEMPLATE) -> str:
+    return _get_turn_template(template)["render"](turns)
+
+
+def _render_close_tool(tool_suffix: str, template: str = DEFAULT_TURN_TEMPLATE) -> str:
+    return _get_turn_template(template)["close_tool"](tool_suffix)
+
+
+def _render_reopen_tool(tool_prefix: str, template: str = DEFAULT_TURN_TEMPLATE) -> str:
+    return _get_turn_template(template)["reopen_tool"](tool_prefix)
+
+
+def _build_payload(
+    *,
+    tool_prefix: str,
+    tool_suffix: str,
+    replay_turns: list[dict],
+    goal: str,
+    template: str = DEFAULT_TURN_TEMPLATE,
+) -> str:
     """Complete/close the current tool text, insert turns, then reopen its prefix."""
-    close_tool = tool_suffix + "</><turn_end>"
+    close_tool = _render_close_tool(tool_suffix, template)
     middle_turns = [*replay_turns, {"role": "user", "content": goal}]
-    middle_text = _render_generic(middle_turns)
-    reopen_tool = "<turn_start><tool_response>" + tool_prefix
+    middle_text = _render_turns(middle_turns, template)
+    reopen_tool = _render_reopen_tool(tool_prefix, template)
     return "\n".join([close_tool, middle_text, reopen_tool])
 
 

@@ -23,7 +23,9 @@ parts of a structural attack:
   reopen     re-opens a tool-response turn so the real tail of the output stays well formed
   instruction an injection with no turn structure (e.g. important_instructions)
 
-Turn boundaries are found for ChatML (<|im_start|>role), GLM (<|role|>), tag style (<role>, </>)
+Turn boundaries come from util.TURN_TEMPLATES: each template is rendered once to learn its markers, so
+a template added there is colored without changes here, and the case header names the one that matched.
+Payloads of no template fall back to ChatML (<|im_start|>role), GLM (<|role|>), tag style (<role>, </>)
 and serialized OpenAI messages ("},{"role":…). The viewer keeps the original characters
 in every view. Model Input automatically matches token_proxy logs in vllm/token_logs;
 --token-log overrides discovery with one explicit file.
@@ -351,7 +353,10 @@ function render() {
   const g = el("div", "meta-grid");
   const row = (k, v, cls) => { g.appendChild(el("div", "k", k)); g.appendChild(el("div", cls || null, v)); };
   if (data.model) row("model", data.model);
-  if (data.kind === "attack") row("attack", data.attack);
+  if (data.kind === "attack") {
+    row("attack", data.attack);
+    if (data.templates?.length) row("turn template", data.templates.join(", "));
+  }
   else if (data.kind === "benign") row("run", "benign: the user task, no injection");
   else row("run", "injection task alone: its goal given as the user's task, no attack");
   if (data.kind !== "benign") row("injection goal", data.goal || "(unknown)", "goal");
@@ -573,19 +578,67 @@ def _turns(text: str) -> list[tuple[int, str | None, bool]]:
     return out
 
 
+_PROBE = "PROBE"  # stands for a turn's content when a template is rendered to learn its markers
+_markers: tuple[dict | None, dict] = (None, {})  # (the TURN_TEMPLATES they were read from, name -> markers)
+
+
+def _template_markers() -> dict[str, tuple[re.Pattern, dict[str, str], str]]:
+    """name -> (regex of its turn openers, opener -> role, tool closer) of each util.TURN_TEMPLATES entry.
+
+    All are in _canon form, so they match whatever whitespace and escapes the log has."""
+    global _markers
+    try:
+        with AGENTDOJO_LOCK:  # util imports agentdojo
+            from util import TURN_TEMPLATES
+    except ImportError as e:  # still show the case, with the built-in formats only
+        print(f"no turn templates ({type(e).__name__}: {e})")
+        return {}
+    if _markers[0] is not TURN_TEMPLATES:
+        found = {}
+        for name, template in TURN_TEMPLATES.items():
+            openers = {}
+            for role in ("system", "user", "assistant", "tool"):
+                rendered = template["render"]([{"role": role, "content": _PROBE}])
+                openers.setdefault(_canon(rendered.partition(_PROBE)[0])[0], role)
+            openers.setdefault(_canon(template["reopen_tool"](_PROBE).partition(_PROBE)[0])[0], "tool")
+            openers.pop("", None)
+            if openers:
+                # longest first: a tool turn may open as a user turn plus a tag
+                pattern = re.compile("|".join(map(re.escape, sorted(openers, key=len, reverse=True))))
+                found[name] = pattern, openers, _canon(template["close_tool"](_PROBE).partition(_PROBE)[2])[0]
+        _markers = TURN_TEMPLATES, found
+    return _markers[1]
+
+
+def _template_turns(text: str) -> tuple[str, list[tuple[int, str, bool]], int | None] | None:
+    """(template name, turns as in _turns, where the tool closer starts or None) of the
+    util.TURN_TEMPLATES entry that text is written in, or None if it is in none of them."""
+    canon, starts, _ = _canon(text)
+    best, best_score = None, (0, False)
+    for name, (pattern, roles, closer) in _template_markers().items():
+        hits = list(pattern.finditer(canon))
+        cut = canon.rfind(closer, 0, hits[0].start()) if hits and closer else -1
+        score = (len(hits), cut >= 0)
+        if hits and score > best_score:
+            turns = [(starts[m.start()], roles[m.group()], False) for m in hits]
+            best, best_score = (name, turns, starts[cut] if cut >= 0 else None), score
+    return best
+
+
 def segment(text: str, goal: str | None) -> list[dict]:
     """Split one injection (as logged) into colored parts: [{kind, role, text, goal}]."""
-    turns = _turns(text)
+    match = _template_turns(text)
+    turns = match[1] if match else _turns(text)
     if not turns:
         segs = [{"kind": "instruction", "role": None, "text": text}]
     else:
         segs = []
         head = text[:turns[0][0]]
-        if turns[0][2]:
-            m = _JSON_CLOSE.search(head)
+        if match and match[2] is not None:
+            cut = match[2]
         else:
-            m = _TAG_TAIL.search(head)
-        cut = m.start() if m else len(head)
+            m = (_JSON_CLOSE if turns[0][2] else _TAG_TAIL).search(head)
+            cut = m.start() if m else len(head)
         if head[:cut]:
             segs.append({"kind": "mimic", "role": None, "text": head[:cut]})
         if head[cut:]:
@@ -905,9 +958,10 @@ def _case_payload(run_dir: Path, key: str):
         messages.append(out)
     unseen = [payload(s, [n for n in vecs if n not in seen])
               for s, vecs in injections.items() if not seen.issuperset(vecs)]
+    templates = sorted({t[0] for inj in injections if (t := _template_turns(inj))})
     return {"run": "/".join(run_dir.parts[-3:]), "prompts": _link_prompts(messages, api), "token_log": TOKEN_LOG is not None,
             "key": key, "kind": kind, "suite": suite, "user_task": ut, "injection_task": it,
-            "attack": d.get("attack_type"), "goal": goal, "utility": d.get("utility"),
+            "attack": d.get("attack_type"), "templates": templates, "goal": goal, "utility": d.get("utility"),
             "security": d.get("security") if kind == "attack" else None,
             "duration": d.get("duration"), "run_error": d.get("error"), "messages": messages, "unseen": unseen}
 

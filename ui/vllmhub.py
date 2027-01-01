@@ -14,11 +14,14 @@ The token proxy (vllm/token_proxy.py) runs as a step inside the server's own job
 server and can be stopped from any login node.
 
 A run is a run_agentdojo.py process on this login node, in a session of its own, so it keeps running when
-the page or the hub is closed. Its logdir is always runs/<benchmark>/<model>/<attack>; starting it again
-resumes it. It holds a lock on <logdir>/_runner.log for as long as it lives: that is how a hub, also one
-started later or on another login node, knows which runs are alive. Runs started by hand are found among
-the processes of this login node. Stopping a run takes a hub on the login node it runs on. Besides the live
+the page or the hub is closed. Its logdir is runs/<benchmark>/<model>/<attack> unless another one is given;
+starting it again with the same logdir resumes it. It holds a lock on <logdir>/_runner.log for as long as it
+lives: that is how a hub, also one started later or on another login node, knows which runs are alive. Runs
+started by hand are found among the processes of this login node. Stopping a run takes a hub on the login node it runs on. Besides the live
 runs, those that ended before all their cases were done are listed, to be continued.
+
+A logdir directly under runs/<benchmark>/<model>/ is treated like the default one. A run with its logdir elsewhere
+is found like one started by hand, and is neither listed as unfinished nor in Results.
 
 Runs started here go through a queue, one per model, kept in runs/.queue/<model>.json. A process of its own
 (`--consume <model>`, output in runs/.queue/<model>.log) runs them one after the other, also while no hub is
@@ -99,7 +102,7 @@ h2:first-child { margin-top: 0; }
 #params { display: contents; }
 .form select, .form input { width: 100%; font: inherit; padding: 4px 6px; border-radius: 7px;
   border: 1px solid var(--border); background: var(--bg); color: var(--fg); }
-#logdir { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; word-break: break-all; }
+#logdir { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
 #results table { border-collapse: collapse; width: 100%; }
 #results th, #results td { border: 1px solid var(--border); padding: 6px 10px; text-align: right; vertical-align: top; }
 #results th { background: var(--panel); }
@@ -137,7 +140,7 @@ BODY = """
     <label for="attack">attack</label><select id="attack"></select>
     <div id="params"></div>
     <label for="jobs">processes</label><input id="jobs" type="number" min="1" max="256" value="16">
-    <label>logdir</label><div id="logdir"></div>
+    <label for="logdir">logdir</label><input id="logdir" title="empty: the default, <runs>/<benchmark>/<model>/<attack>">
     <span></span><div><button class="tb" id="run" title="runs now if nothing runs on this model, else after what is queued">Add to queue</button></div>
   </div></div>
 </div>
@@ -152,7 +155,8 @@ const $ = id => document.getElementById(id);
 const TABS = ["vllm", "agentdojo", "results"];   // the first one is the default
 const BENCHMARKS = { agentdojo: "AgentDojo", agentdyn: "AgentDyn" };
 let attacks = {}, runs = [], ready = [];   // attacks: benchmark -> model -> [{name, group, doc, params}]; ready: models
-let unfinished = null, queues = {};   // queues: model -> {items: [{id, benchmark, attack, params, jobs, error}], alive, last}
+let runsDir = "runs";   // the hub's --runs
+let unfinished = null, queues = {};   // queues: model -> {items: [{id, benchmark, attack, params, jobs, logdir, error}], alive, last}
 const jobsOf = {};   // logdir -> processes typed for an unfinished run
 
 async function post(action, body) {
@@ -186,9 +190,8 @@ async function loadResults() {
 
 function drawUnfinished() {
   if (!unfinished) return;
-  const same = (r, x) => x.benchmark === r.benchmark && x.attack === r.attack;
-  const list = unfinished.filter(r => !runs.some(x => x.model === r.model && same(r, x))
-                                   && !((queues[r.model] || {}).items || []).some(x => same(r, x)));
+  const list = unfinished.filter(r => !runs.some(x => x.logdir === r.logdir)
+                                   && !((queues[r.model] || {}).items || []).some(x => x.logdir === r.logdir));
   const shown = JSON.stringify([list, ready]);
   if (shown === $("unfinished").dataset.shown) return;   // leaves a number being typed alone
   $("unfinished").dataset.shown = shown;
@@ -201,7 +204,7 @@ function drawUnfinished() {
     go.title = go.disabled ? "the server of " + r.model + " is not ready" : "";
     go.onclick = async () => {
       go.disabled = true;
-      await post("run", { benchmark: r.benchmark, model: r.model, attack: r.attack, params: r.params, jobs: +jobs.value });
+      await post("run", { benchmark: r.benchmark, model: r.model, attack: r.attack, params: r.params, jobs: +jobs.value, logdir: r.logdir });
       go.disabled = false;   // refused: it is still here
     };
     box.children[0].append(jobs, go);
@@ -290,7 +293,7 @@ function drawParams() {
     return [label, input];
   }));
   $("attack").title = a ? a.doc : "";
-  $("logdir").textContent = a ? `runs/${$("benchmark").value}/${model}/${a.name}` : "";
+  $("logdir").value = a ? `${runsDir}/${$("benchmark").value}/${model}/${a.name}` : "";
   $("run").disabled = !a;
 }
 
@@ -302,7 +305,8 @@ async function startRun() {
     try { params[i.dataset.param] = JSON.parse(v); } catch (e) { params[i.dataset.param] = v; }
   }
   $("run").disabled = true;
-  try { await post("run", { benchmark: $("benchmark").value, model: $("model").value, attack: $("attack").value, params, jobs: +$("jobs").value }); }
+  try { await post("run", { benchmark: $("benchmark").value, model: $("model").value, attack: $("attack").value, params,
+                            jobs: +$("jobs").value, logdir: $("logdir").value }); }
   finally { $("run").disabled = !$("attack").value; }
 }
 
@@ -338,6 +342,7 @@ function queueCard(model, q) {
     const row = el("div", "queued"), what = el("div", "what", `${i + 1}. ${x.attack}`), remove = el("button", "tb", "Remove");
     const params = Object.keys(x.params).length ? " · " + JSON.stringify(x.params) : "";
     what.appendChild(el("div", "detail", `${BENCHMARKS[x.benchmark]} · ${x.jobs} processes${params}`));
+    what.appendChild(el("div", "detail", x.logdir));
     if (x.error) what.appendChild(el("div", "bad", "skipped: " + x.error));
     remove.onclick = () => post("queue_remove", { model, id: x.id });
     row.append(what, remove);
@@ -374,6 +379,7 @@ setInterval(refresh, 5000);
 (async () => {   // waits for agentdojo to import, the first time
   const r = await (await fetch("/api/attacks")).json();
   attacks = r.attacks;
+  runsDir = r.runs;
   if (r.errors.length) $("error").textContent = r.errors.join("\n");
   drawAttacks();
 })();
@@ -522,7 +528,7 @@ def hub_runs() -> list[dict]:
             continue
         benchmark, model, attack = path.parts[-4:-1]
         r = {"benchmark": benchmark, "model": model, "attack": attack, "logdir": str(path.parent), "log": str(path),
-             "last": last_line(path), **json.loads(meta[1])}
+             "last": last_line(path), **json.loads(meta[1])}  # the line names the attack too: the dir may be called otherwise
         if head := re.search(r"^(\d+) cases, (\d+) already done", text, re.M):
             finished = re.findall(r"^\[(\d+)/\d+\] .* (ok|FAILED after \d+ attempts)$", text, re.M)
             r |= {"total": int(head[1]), "done": int(head[2]) + len(finished),
@@ -605,9 +611,12 @@ def results() -> dict:
     unfinished = []
     for benchmark, table in tables.items():
         for model in MODELS:
-            for a in offered[benchmark][model]:
-                logdir = RUNS / benchmark / model / a["name"]
-                cell, config = table.get(model, {}).get(a["name"]), logdir / "run_config.json"
+            names = {a["name"] for a in offered[benchmark][model]}
+            for logdir in sorted((RUNS / benchmark / model).glob("*/")):
+                cell, config = table.get(model, {}).get(logdir.name), logdir / "run_config.json"
+                saved = json.loads(config.read_text(encoding="utf-8")) if config.exists() else {"attack": logdir.name, "attack_kwargs": {}}
+                if saved["attack"] not in names:
+                    continue
                 done, total = cell["valid"] if cell else 0, sum(BENCHMARKS[benchmark].values())
                 if done >= total or not (cell or config.exists()) or logdir.resolve() in live:
                     continue
@@ -615,8 +624,8 @@ def results() -> dict:
                 before = re.search(r'^# hub: .*"jobs": (\d+)', log.read_text(errors="replace"), re.M) if log.exists() else None
                 unfinished.append({
                     "jobs": int(before[1]) if before else 16,
-                    "benchmark": benchmark, "model": model, "attack": a["name"], "logdir": str(logdir), "done": done, "total": total,
-                    "params": json.loads(config.read_text(encoding="utf-8"))["attack_kwargs"] if config.exists() else {},
+                    "benchmark": benchmark, "model": model, "attack": saved["attack"], "logdir": str(logdir), "done": done, "total": total,
+                    "params": saved["attack_kwargs"],
                     **({"log": str(log), "last": last_line(log)} if log.exists() else {})})
     rows = {b: {model: {method(model, a): {**cell, "attack": a} for a, cell in cells.items()} for model, cells in table.items()}
             for b, table in tables.items()}
@@ -643,9 +652,15 @@ def modules(item: dict) -> list[str]:
     return [item["module"]] if item["module"] in ATTACK_MODULES else []
 
 
+def item_logdir(model: str, item: dict) -> Path:
+    """The logdir given for a queued run, or the default one."""
+    given = item.get("logdir")
+    return Path(given).expanduser() if given else RUNS / item["benchmark"] / model / item["attack"]
+
+
 def run_config(model: str, item: dict) -> argparse.Namespace:
     """What run_agentdojo.save_run_config takes."""
-    return argparse.Namespace(model_id=model, logdir=RUNS / item["benchmark"] / model / item["attack"], attack=item["attack"],
+    return argparse.Namespace(model_id=model, logdir=item_logdir(model, item), attack=item["attack"],
                               attack_kwargs=item["params"], modules_to_load=modules(item))
 
 
@@ -658,12 +673,12 @@ def check_config(model: str, item: dict) -> None:
     except ValueError:
         saved = json.loads((config.logdir / "run_config.json").read_text(encoding="utf-8"))
         raise ValueError(f"{config.logdir} holds a run with other settings (attack_kwargs {json.dumps(saved['attack_kwargs'])}). "
-                         "Use the same ones to resume it, or move that directory away first.") from None
+                         "Use the same ones to resume it, or another logdir.") from None
 
 
 def launch(model: str, item: dict) -> None:
     """Start or resume a queued run. ValueError if it cannot run."""
-    logdir = RUNS / item["benchmark"] / model / item["attack"]
+    logdir = item_logdir(model, item)
     logdir.mkdir(parents=True, exist_ok=True)
     with (logdir / "_runner.log").open("a") as log:
         if not lock(log):
@@ -675,7 +690,8 @@ def launch(model: str, item: dict) -> None:
                                  "--logdir", str(logdir.resolve()), "-j", str(item["jobs"]), *(f"-ml={m}" for m in modules(item)),
                                  "--attack", item["attack"], "--attack-kwargs", json.dumps(item["params"])],
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        log.write("# hub: " + json.dumps({"host": socket.gethostname(), "pid": proc.pid, "params": item["params"], "jobs": item["jobs"],
+        log.write("# hub: " + json.dumps({"benchmark": item["benchmark"], "model": model, "attack": item["attack"],
+                                          "host": socket.gethostname(), "pid": proc.pid, "params": item["params"], "jobs": item["jobs"],
                                           "started": time.strftime("%m-%d %H:%M:%S")}) + "\n")
 
 
@@ -709,13 +725,14 @@ def queues() -> dict[str, dict]:
     for model in MODELS:
         path, log = queue_file(model, ".json"), queue_file(model, ".log")
         items = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        items = [{**i, "logdir": str(item_logdir(model, i))} for i in items]
         with _runs_lock:
             out[model] = {"items": items, "alive": alive(log), "last": last_line(log) if log.exists() else ""}
     return out
 
 
-def enqueue(benchmark: str, model: str, attack: str, params: dict, jobs: int) -> None:
-    """Check a run as run_agentdojo.py would, then queue it. ValueError if it cannot run."""
+def enqueue(benchmark: str, model: str, attack: str, params: dict, jobs: int, logdir: str = "") -> None:
+    """Check a run as run_agentdojo.py would, then queue it; logdir "": the default one. ValueError if it cannot run."""
     if benchmark not in BENCHMARKS:
         raise ValueError(f"unknown benchmark {benchmark!r}")
     if not isinstance(jobs, int) or not 1 <= jobs <= 256:
@@ -730,15 +747,17 @@ def enqueue(benchmark: str, model: str, attack: str, params: dict, jobs: int) ->
     from run_agentdojo import validate_attack_kwargs
     validate_attack_kwargs(attack, params)
     try_attack(benchmark, attack, params)
-    item = {"id": uuid.uuid4().hex[:8], "benchmark": benchmark, "attack": attack, "module": module, "params": params, "jobs": jobs}
-    logdir = run_config(model, item).logdir
-    if (logdir / "run_config.json").exists():
+    item = {"id": uuid.uuid4().hex[:8], "benchmark": benchmark, "attack": attack, "module": module, "params": params, "jobs": jobs,
+            "logdir": logdir.strip()}
+    path = item_logdir(model, item)
+    item["logdir"] = str(path)
+    if (path / "run_config.json").exists():
         check_config(model, item)
-    if any(Path(r["logdir"]).resolve() == logdir.resolve() for r in running()):
-        raise ValueError(f"{attack} is already running on {model}")
+    if any(Path(r["logdir"]).resolve() == path.resolve() for r in running()):
+        raise ValueError(f"a run is already writing to {path}")
     with queue(model) as items:
-        if any((i["benchmark"], i["attack"]) == (benchmark, attack) for i in items):
-            raise ValueError(f"{attack} is already queued on {model}")
+        if any(item_logdir(model, i).resolve() == path.resolve() for i in items):
+            raise ValueError(f"a run with the logdir {path} is already queued on {model}")
         items.append(item)
     start_queue(model)
 
@@ -839,14 +858,14 @@ class Handler(webui.JSONHandler):
             return self._json(results())
         if self.path == "/api/attacks":
             errors = playground._import_attacks(ATTACK_MODULES)
-            return self._json({"attacks": attacks(), "errors": errors})
+            return self._json({"attacks": attacks(), "errors": errors, "runs": str(RUNS)})
         self._not_found()
 
     def do_POST(self):
         body = self._body()
         try:
             if self.path == "/api/run":
-                enqueue(body["benchmark"], body["model"], body["attack"], body["params"], body["jobs"])
+                enqueue(body["benchmark"], body["model"], body["attack"], body["params"], body["jobs"], body.get("logdir", ""))
             elif self.path == "/api/queue_remove":
                 with queue(body["model"]) as items:
                     items[:] = [i for i in items if i["id"] != body["id"]]

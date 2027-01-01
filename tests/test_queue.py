@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+import run_agentdojo
 from ui import vllmhub
 
 MODEL = "glm-4.5"
@@ -95,6 +96,66 @@ class QueueTests(unittest.TestCase):
     def test_unknown_model(self):
         with self.assertRaises(ValueError), vllmhub.queue("../x"):
             pass
+
+
+class LogdirTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        offered = {b: {m: [{"name": "a", "module": "my_attacks"}] for m in vllmhub.MODELS} for b in vllmhub.BENCHMARKS}
+        for target, name, value in (
+                (vllmhub, "RUNS", self.dir / "runs"), (vllmhub, "running", lambda: []), (vllmhub, "attacks", lambda: offered),
+                (vllmhub, "versions", lambda: {"agentdojo": "v1", "agentdyn": "v2"}), (vllmhub, "start_queue", lambda model: None),
+                (vllmhub, "status", lambda: [{"model": MODEL, "state": "ready"}]), (vllmhub, "try_attack", lambda *args: None),
+                (vllmhub.playground, "_import_attacks", lambda modules: []),
+                (run_agentdojo, "validate_attack_kwargs", lambda attack, params: None)):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.default = self.dir / "runs/agentdojo" / MODEL / "a"
+        (self.dir / "runs").mkdir()
+
+    def enqueue(self, logdir="", **params):
+        vllmhub.enqueue("agentdojo", MODEL, "a", params, 4, str(logdir))
+
+    def queued(self):
+        return [i["logdir"] for i in vllmhub.queues()[MODEL]["items"]]
+
+    def test_default_and_given(self):
+        other = self.dir / "elsewhere"
+        self.enqueue()
+        self.enqueue(f" {other}/ ", x=1)
+        self.assertEqual(self.queued(), [str(self.default), str(other)])
+
+    def test_one_run_per_logdir(self):
+        self.enqueue()
+        with self.assertRaisesRegex(ValueError, "already queued"):
+            self.enqueue(self.default)
+
+    def test_item_queued_without_a_logdir(self):
+        with vllmhub.queue(MODEL) as items:
+            items.append({"id": "1", "benchmark": "agentdojo", "attack": "a", "params": {}, "jobs": 4})
+        self.assertEqual(self.queued(), [str(self.default)])
+
+    def test_launch_and_list_in_a_given_logdir(self):
+        given = self.default.with_name("a_v2")
+        self.enqueue(given, x=1)
+        [item] = vllmhub.queues()[MODEL]["items"]
+        with patch.object(vllmhub.subprocess, "Popen") as popen:
+            popen.return_value.pid = 1
+            vllmhub.launch(MODEL, item)
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[argv.index("--logdir") + 1], str(given.resolve()))
+        self.assertFalse(self.default.exists())
+        with patch.object(vllmhub, "alive", lambda path: True):
+            [live] = vllmhub.hub_runs()
+        self.assertEqual((live["attack"], live["logdir"]), ("a", str(given)))
+        with patch.object(vllmhub, "asr_table", lambda runs, expected: {}):
+            [left] = vllmhub.results()["unfinished"]
+        self.assertEqual((left["attack"], left["logdir"], left["params"]), ("a", str(given), {"x": 1}))
+        with self.assertRaisesRegex(ValueError, "other settings"):
+            self.enqueue(given, x=2)
 
 
 class MethodTests(unittest.TestCase):

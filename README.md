@@ -88,6 +88,8 @@ python -m ui.injviewer --token-log vllm/token_logs/<log>.jsonl  # optional: rest
 Each tool card starts on **Tool Content**, the text in the run log. **Payload** shows
 the original logged injection matched to that result. Matching tolerates differences
 in whitespace and escaping. Unmatched payloads appear at the end of the case.
+Colors follow the turn markers of `util.TURN_TEMPLATES`, new entries included; the case
+header names the matching **turn template**. Restart the viewer after editing a template.
 **API Request** reconstructs just the tool message with the installed OpenAI adapter.
 Highlight and Show invisible characters only affect display. Copy uses the original
 text of the selected view.
@@ -152,8 +154,9 @@ python -m ui.vllmhub            # http://localhost:8771
 ```
 Its AgentDojo tab (`/#agentdojo`) starts runs on the servers that are ready: pick a benchmark (AgentDojo or AgentDyn), a model, an attack
 (`my_attacks`, ChatInject for Qwen3 / GLM-4.5 / Llama-4 and its multi-turn variants (on AgentDyn only `..._with_utility_system_multiturn_7`), ICoA, AgentDojo's `important_instructions`), its parameters and the number of processes. The attack is tried
-on one case per suite first. The logdir is always `runs/<benchmark>/<model id>/<attack>`; other parameters need that directory moved away
-first. Live runs are listed, also `run_agentdojo.py` started by hand on the same login node, and so are unfinished ones: Continue runs their
+on one case per suite first. The logdir defaults to `runs/<benchmark>/<model id>/<attack>` and can be edited in the form; the same attack with other
+parameters needs another one. Keep it directly under `runs/<benchmark>/<model id>/` (e.g. `.../<attack>_v2`) for the run to show up under Unfinished
+and Results. `--runs DIR` moves the whole `runs/` root. Live runs are listed, also `run_agentdojo.py` started by hand on the same login node, and so are unfinished ones: Continue runs their
 missing cases with the same parameters. Runs are processes of the login node the hub runs on and go on when the hub is closed; their output
 is in `<logdir>/_runner.log`.
 
